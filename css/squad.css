@@ -1,0 +1,333 @@
+body:has(dialog[open]) {
+  overflow: hidden;
+}
+
+/* Returning friends skip the gate; hide it while the saved password is checked. */
+.has-pass #gate {
+  visibility: hidden;
+}
+
+.reveal {
+  animation: reveal 0.6s cubic-bezier(0.25, 0.46, 0.45, 0.94) both;
+}
+
+@keyframes reveal {
+  from { opacity: 0; transform: translateY(6px); }
+  to   { opacity: 1; transform: none; }
+}
+
+/* ── Gate ──────────────────────────────────────────────────────────────────── */
+
+.gate {
+  max-width: 360px;
+}
+
+.gate-field {
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.03);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, background 0.2s ease;
+}
+
+.gate-field:focus-within {
+  border-color: rgba(129, 140, 248, 0.6);
+  background: rgba(255, 255, 255, 0.045);
+  box-shadow: 0 0 0 4px rgba(129, 140, 248, 0.12);
+}
+
+.gate-field {
+  display: flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 4px 4px 4px 20px;
+}
+
+.gate-field input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  outline: 0;
+  color: #fff;
+  font-size: 16px;
+  padding: 10px 0;
+}
+
+.gate-field input::placeholder,
+.search input::placeholder {
+  color: #6b7280;
+}
+
+.gate-field button {
+  flex-shrink: 0;
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  background: #4f46e5;
+  color: #fff;
+  transition: background 0.2s ease, opacity 0.2s ease;
+}
+
+.gate-field button:hover {
+  background: #6366f1;
+}
+
+.gate-field button:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.gate-error {
+  min-height: 1.25rem;
+  margin-top: 0.875rem;
+  font-size: 0.875rem;
+  color: #f87171;
+}
+
+.shake {
+  animation: shake 0.42s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+@keyframes shake {
+  10%, 90% { transform: translateX(-1px); }
+  20%, 80% { transform: translateX(2px); }
+  30%, 50%, 70% { transform: translateX(-5px); }
+  40%, 60% { transform: translateX(5px); }
+}
+
+/* ── Search + sort ─────────────────────────────────────────────────────────── */
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  transition: border-color 0.2s ease;
+}
+
+.toolbar:focus-within {
+  border-color: rgba(129, 140, 248, 0.5);
+}
+
+.search {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #6b7280;
+  cursor: text;
+}
+
+.search input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  outline: 0;
+  padding: 4px 0;
+  color: #fff;
+  font-size: 16px;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.search input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.sort {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 0;
+  font-size: 0.875rem;
+  color: #9ca3af;
+  transition: color 0.2s ease;
+}
+
+.sort:hover,
+.sort:focus-visible {
+  color: #fff;
+  outline: none;
+}
+
+.sort svg {
+  transition: transform 0.25s ease;
+}
+
+.sort.is-oldest svg {
+  transform: rotate(180deg);
+}
+
+/* ── Library ───────────────────────────────────────────────────────────────── */
+
+/* Hairlines between visible rows only, so search results never start with one. */
+#grid > li:not([hidden]) ~ li:not([hidden]) {
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin: 4px -10px;
+  padding: 10px;
+  border-radius: 12px;
+  outline: none;
+  transition: background 0.2s ease;
+}
+
+.thumb {
+  position: relative;
+  display: block;
+  aspect-ratio: 16 / 9;
+  border-radius: 8px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.row-thumb {
+  flex-shrink: 0;
+  width: 112px;
+}
+
+@media (min-width: 640px) {
+  .row-thumb {
+    width: 128px;
+  }
+}
+
+.thumb::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07);
+  pointer-events: none;
+}
+
+.thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 0.5s cubic-bezier(0.2, 0.7, 0.2, 1), filter 0.3s ease;
+}
+
+.play {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.play span {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  background: rgba(10, 10, 20, 0.6);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+
+.row-title {
+  transition: color 0.2s ease;
+}
+
+@media (hover: hover) {
+  .row:hover {
+    background: rgba(255, 255, 255, 0.035);
+  }
+
+  .row:hover .thumb img {
+    transform: scale(1.06);
+    filter: brightness(0.75);
+  }
+
+  .row:hover .play {
+    opacity: 1;
+  }
+
+  .row:hover .row-title {
+    color: #a5b4fc;
+  }
+}
+
+.row:focus-visible {
+  background: rgba(255, 255, 255, 0.035);
+  box-shadow: inset 0 0 0 1px rgba(129, 140, 248, 0.6);
+}
+
+.row:focus-visible .play {
+  opacity: 1;
+}
+
+/* ── Player ────────────────────────────────────────────────────────────────── */
+
+.player {
+  width: min(1100px, calc(100vw - 2rem), calc((100dvh - 9rem) * 16 / 9));
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  overflow: visible;
+}
+
+.player::backdrop {
+  background: rgba(5, 5, 12, 0.86);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+}
+
+.player[open] {
+  animation: player-in 0.35s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+@keyframes player-in {
+  from { opacity: 0; transform: translateY(12px) scale(0.985); }
+  to   { opacity: 1; transform: none; }
+}
+
+.player-frame {
+  aspect-ratio: 16 / 9;
+  border-radius: 14px;
+  overflow: hidden;
+  background: #000;
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55);
+}
+
+.player-frame iframe {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
+.player-close {
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  color: #d1d5db;
+  background: rgba(255, 255, 255, 0.07);
+  transition: background 0.2s ease, color 0.2s ease;
+}
+
+.player-close:hover,
+.player-close:focus-visible {
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+  outline: none;
+}

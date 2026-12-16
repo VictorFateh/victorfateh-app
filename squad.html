@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+  <title>Squad</title>
+  <meta name="robots" content="noindex, nofollow, noarchive, nosnippet, noimageindex">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+
+  <link rel="icon" type="image/x-icon" sizes="16x16 32x32 48x48" href="/favicon.ico">
+  <link rel="icon" type="image/png" sizes="192x192" href="/icon.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+
+  <link rel="stylesheet" href="css/tailwind.css">
+  <link rel="stylesheet" href="css/main.css">
+  <link rel="stylesheet" href="css/overwrites.css">
+  <link rel="stylesheet" href="css/squad.css">
+
+  <meta name="theme-color" content="#0a0a14">
+  <script>
+    try { if (localStorage.getItem('squad:pass')) document.documentElement.classList.add('has-pass'); } catch (e) {}
+  </script>
+</head>
+
+<body class="bg-dark-bg text-dark-text antialiased">
+  <main class="py-16 md:py-24 animate-fade-in">
+
+    <a href="/" class="accent-link inline-flex items-center gap-1 text-sm">&larr; Back</a>
+    <h1 class="sr-only">Videos</h1>
+
+    <form id="gate" class="gate mt-10" autocomplete="off">
+      <div id="gate-field" class="gate-field">
+        <label for="password" class="sr-only">Password</label>
+        <input id="password" type="password" placeholder="Password" autocomplete="current-password" required>
+        <button id="gate-submit" type="submit" aria-label="Enter">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M5 12h14M13 6l6 6-6 6"/>
+          </svg>
+        </button>
+      </div>
+      <p id="gate-error" class="gate-error" role="alert"></p>
+    </form>
+
+    <section id="library" class="reveal" hidden>
+      <div class="toolbar mt-10">
+        <label class="search">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+               stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>
+          </svg>
+          <span class="sr-only">Search videos</span>
+          <input id="search" type="search" placeholder="Search" autocomplete="off" spellcheck="false">
+        </label>
+        <button id="sort" class="sort" type="button" aria-label="Sorted newest first. Switch to oldest first.">
+          <span id="sort-label">Newest</span>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 5v14M6 13l6 6 6-6"/>
+          </svg>
+        </button>
+      </div>
+
+      <ul id="grid" class="mt-4"></ul>
+      <p id="empty" class="mt-10 text-gray-400" hidden></p>
+    </section>
+
+  </main>
+
+  <dialog id="player" class="player" aria-labelledby="player-title">
+    <div id="player-frame" class="player-frame"></div>
+    <div class="mt-4 flex items-start justify-between gap-4">
+      <div class="min-w-0">
+        <h2 id="player-title" class="text-lg font-medium text-white leading-snug"></h2>
+        <p id="player-date" class="mt-1 text-sm text-gray-400"></p>
+      </div>
+      <button id="player-close" class="player-close" type="button" aria-label="Close video" autofocus>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+             stroke-linecap="round" aria-hidden="true">
+          <path d="M6 6l12 12M18 6 6 18"/>
+        </svg>
+      </button>
+    </div>
+  </dialog>
+
+  <script type="module">
+    import vault from './squad/vault.json';
+    import { decryptVault, matchesQuery, monthLabel, sortVideos } from './scripts/squad-vault.mjs';
+
+    const STORAGE_KEY = 'squad:pass';
+    const $ = id => document.getElementById(id);
+    const form = $('gate'), field = $('gate-field');
+    const password = $('password'), submit = $('gate-submit'), error = $('gate-error');
+    const library = $('library'), grid = $('grid'), search = $('search');
+    const sort = $('sort'), sortLabel = $('sort-label'), empty = $('empty');
+    const player = $('player'), frame = $('player-frame');
+
+    let videos = [];
+    let order = 'newest';
+    let pushedHash = false;
+
+    function store(value) {
+      try { value ? localStorage.setItem(STORAGE_KEY, value) : localStorage.removeItem(STORAGE_KEY); } catch (e) {}
+    }
+
+    function saved() {
+      try { return localStorage.getItem(STORAGE_KEY); } catch (e) { return null; }
+    }
+
+    // ── Gate ──────────────────────────────────────────────────────────────────
+
+    // Rejects only on a wrong password; errors after that must not log anyone out.
+    async function unlock(pass) {
+      const data = await decryptVault(vault, pass);
+      store(pass);
+      return data.videos || [];
+    }
+
+    function enter(list) {
+      videos = list;
+      form.remove();
+      document.documentElement.classList.remove('has-pass');
+      showLibrary();
+    }
+
+    function wrongPassword() {
+      submit.disabled = false;
+      error.textContent = 'Not quite.';
+      field.classList.remove('shake');
+      void field.offsetWidth;
+      field.classList.add('shake');
+      password.select();
+    }
+
+    form.addEventListener('submit', e => {
+      e.preventDefault();
+      if (!password.value) return;
+      submit.disabled = true;
+      error.textContent = '';
+      unlock(password.value).then(enter, wrongPassword);
+    });
+
+    // ── Library ───────────────────────────────────────────────────────────────
+
+    function el(tag, className, text) {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text) node.textContent = text;
+      return node;
+    }
+
+    const dateLabel = video => video.label || monthLabel(video.date);
+
+    function card(video) {
+      const li = el('li');
+      const link = el('a', 'row');
+      link.href = `#${video.id}`;
+      link.dataset.id = video.id;
+
+      const thumb = el('span', 'thumb row-thumb');
+      if (video.thumb) {
+        const img = el('img');
+        img.src = video.thumb;
+        img.alt = '';
+        img.loading = 'lazy';
+        img.decoding = 'async';
+        thumb.append(img);
+      }
+      const play = el('span', 'play');
+      play.innerHTML = '<span><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5Z"/></svg></span>';
+      thumb.append(play);
+
+      const text = el('span', 'flex-1 min-w-0 sm:flex sm:items-baseline sm:justify-between sm:gap-4');
+      text.append(
+        el('span', 'row-title block font-medium text-white leading-snug', video.title),
+        el('span', 'mt-1 sm:mt-0 block flex-shrink-0 text-sm text-gray-400 tabular-nums', dateLabel(video)),
+      );
+      link.append(thumb, text);
+      li.append(link);
+      li.video = video;
+      return li;
+    }
+
+    function render() {
+      grid.replaceChildren(...sortVideos(videos, order).map(card));
+      filter();
+    }
+
+    function showLibrary() {
+      render();
+      library.hidden = false;
+      syncFromHash();
+    }
+
+    function filter() {
+      const query = search.value.trim();
+      let shown = 0;
+      for (const li of grid.children) {
+        const match = !query || matchesQuery(li.video, query);
+        li.hidden = !match;
+        if (match) shown++;
+      }
+      empty.hidden = shown > 0;
+      empty.textContent = videos.length ? `Nothing matches “${query}”` : 'No videos yet.';
+    }
+
+    search.addEventListener('input', filter);
+
+    sort.addEventListener('click', () => {
+      order = order === 'newest' ? 'oldest' : 'newest';
+      const other = order === 'newest' ? 'oldest' : 'newest';
+      sortLabel.textContent = order === 'newest' ? 'Newest' : 'Oldest';
+      sort.classList.toggle('is-oldest', order === 'oldest');
+      sort.setAttribute('aria-label', `Sorted ${order} first. Switch to ${other} first.`);
+      render();
+    });
+
+    search.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && search.value) {
+        search.value = '';
+        filter();
+      }
+    });
+
+    document.addEventListener('keydown', e => {
+      if (e.key !== '/' || library.hidden || player.open) return;
+      if (e.target.closest('input, textarea, [contenteditable]')) return;
+      e.preventDefault();
+      search.focus();
+    });
+
+    // ── Player ────────────────────────────────────────────────────────────────
+
+    function openVideo(video) {
+      const params = new URLSearchParams({
+        autoplay: '1', dnt: '1', title: '0', byline: '0', portrait: '0', color: '818cf8',
+      });
+      if (video.h) params.set('h', video.h);
+
+      const iframe = el('iframe');
+      iframe.src = `https://player.vimeo.com/video/${video.id}?${params}`;
+      iframe.title = video.title;
+      iframe.allow = 'autoplay; fullscreen; picture-in-picture; clipboard-write; encrypted-media';
+      iframe.allowFullscreen = true;
+      frame.replaceChildren(iframe);
+
+      $('player-title').textContent = video.title;
+      $('player-date').textContent = dateLabel(video);
+      document.title = `${video.title} · Squad`;
+      if (!player.open) player.showModal();
+    }
+
+    function hidePlayer() {
+      if (player.open) player.close();
+      frame.replaceChildren();
+      document.title = 'Squad';
+    }
+
+    function closeVideo() {
+      if (pushedHash) {
+        pushedHash = false;
+        history.back();
+      } else {
+        history.replaceState(null, '', location.pathname + location.search);
+        hidePlayer();
+      }
+    }
+
+    function syncFromHash() {
+      const id = location.hash.slice(1);
+      const video = id && videos.find(v => v.id === id);
+      if (video) openVideo(video);
+      else hidePlayer();
+    }
+
+    grid.addEventListener('click', e => {
+      const link = e.target.closest('a.row');
+      if (!link || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+      e.preventDefault();
+      history.pushState(null, '', `#${link.dataset.id}`);
+      pushedHash = true;
+      syncFromHash();
+    });
+
+    window.addEventListener('popstate', () => {
+      pushedHash = false;
+      syncFromHash();
+    });
+
+    $('player-close').addEventListener('click', closeVideo);
+    player.addEventListener('cancel', e => { e.preventDefault(); closeVideo(); });
+    player.addEventListener('click', e => {
+      const r = player.getBoundingClientRect();
+      const outside = e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+      if (e.target === player && outside) closeVideo();
+    });
+
+    // ── Start ─────────────────────────────────────────────────────────────────
+
+    const remembered = saved();
+    if (remembered) {
+      unlock(remembered).then(enter, () => {
+        store(null);
+        document.documentElement.classList.remove('has-pass');
+        password.focus();
+      });
+    } else {
+      password.focus();
+    }
+  </script>
+</body>
+
+</html>

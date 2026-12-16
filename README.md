@@ -96,3 +96,26 @@ export unpinned entries with their notes and Google Maps search links for review
 
 Run `npm test` for travel search, link, coordinate and data regression checks; run
 `npm run build` to produce the deployable `dist/` directory.
+
+## Squad videos
+
+`/squad` is a password-gated library of unlisted Vimeo videos for friends. It is
+linked from nowhere, carries `noindex` (meta tag plus an `X-Robots-Tag` header in
+`netlify.toml`), and is deliberately left out of `robots.txt` and `sitemap.xml`.
+
+This repo is public, so the video list is committed only in encrypted form:
+
+1. Put one Vimeo link per line in `squad/videos.txt` (gitignored). Share links,
+   manage links, player URLs and pasted embed codes all work; unlisted videos need
+   the private hash in the link. Optionally override with `link | Title | YYYY-MM-DD`.
+2. Run `npm run squad`. It fetches titles, upload dates and thumbnails from Vimeo's
+   oEmbed endpoint, asks for the password (or reads `SQUAD_PASSWORD`), and writes
+   `squad/vault.json`, encrypted with PBKDF2 and AES-GCM. A title naming a month
+   or quarter with a year ("Q2 2020 | …", "Dec 2019 | …") uses that as its date
+   instead of the upload date, for videos uploaded in bulk long after they were made.
+3. Commit `squad/vault.json`. The page decrypts it in the browser.
+
+The password is never stored in the repo. Run `npm run squad -- --decrypt` to print
+the stored list back in `videos.txt` format. The gate stops casual visitors, not a
+determined attacker who tries short passwords; the private Vimeo hash is the real
+secret, so use Vimeo's domain-level embed restriction for anything sensitive.

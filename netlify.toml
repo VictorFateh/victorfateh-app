@@ -14,3 +14,15 @@
   from = "/*"
   to = "/404.html"
   status = 404
+
+# /squad is private: keep it out of search engines. Deliberately absent from
+# robots.txt and sitemap.xml, since listing it there would advertise the route.
+[[headers]]
+  for = "/squad"
+  [headers.values]
+    X-Robots-Tag = "noindex, nofollow, noarchive, nosnippet"
+
+[[headers]]
+  for = "/squad.html"
+  [headers.values]
+    X-Robots-Tag = "noindex, nofollow, noarchive, nosnippet"

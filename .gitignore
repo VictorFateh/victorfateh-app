@@ -6,3 +6,5 @@ dist
 .cache
 .parcel-cache
 .claude
+# Squad: plaintext unlisted Vimeo links stay local; only squad/vault.json is committed
+squad/videos.txt

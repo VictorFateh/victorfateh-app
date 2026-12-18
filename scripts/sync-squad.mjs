@@ -66,7 +66,7 @@ async function fetchVideo(entry) {
     h: entry.hash || (embedHash ? embedHash[1] : ''),
     title,
     date,
-    label: fromTitle?.label || monthLabel(date),
+    duration: meta.duration || 0,
     thumb: meta.thumbnail_url || '',
   };
 }
@@ -87,7 +87,8 @@ async function sync() {
       if (seen.has(video.id)) continue;
       seen.add(video.id);
       videos.push(video);
-      console.log(`  ✓ ${video.label.padEnd(8)}  ${video.title}`);
+      const when = titleDate(video.title)?.label || monthLabel(video.date);
+      console.log(`  ✓ ${when.padEnd(8)}  ${video.title}`);
     } catch (err) {
       unknown.push(entry);
       console.warn(`  ✗ line ${entry.line}: ${entry.source}\n      ${err.message}`);

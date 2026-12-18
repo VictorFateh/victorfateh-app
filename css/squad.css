@@ -192,13 +192,26 @@ body:has(dialog[open]) {
 
 .row-thumb {
   flex-shrink: 0;
-  width: 112px;
+  width: 128px;
 }
 
 @media (min-width: 640px) {
-  .row-thumb {
-    width: 128px;
+  .row {
+    gap: 20px;
   }
+
+  .row-thumb {
+    width: 176px;
+  }
+}
+
+/* Track-list style length, quiet until the row is hovered. */
+.row-duration {
+  flex-shrink: 0;
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+  color: #6b7280;
+  transition: color 0.2s ease;
 }
 
 .thumb::after {
@@ -258,6 +271,10 @@ body:has(dialog[open]) {
 
   .row:hover .row-title {
     color: #a5b4fc;
+  }
+
+  .row:hover .row-duration {
+    color: #9ca3af;
   }
 }
 

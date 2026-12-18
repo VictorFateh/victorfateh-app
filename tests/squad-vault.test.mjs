@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
-  decryptVault, encryptVault, matchesQuery, monthLabel, parseVideoList, parseVimeoRef, sortVideos, titleDate,
+  decryptVault, encryptVault, formatDuration, matchesQuery, monthLabel, parseVideoList, parseVimeoRef, sortVideos, titleDate,
 } from '../scripts/squad-vault.mjs';
 
 test('vault round-trips and rejects the wrong password', async () => {
@@ -53,13 +53,21 @@ test('reads overrides and skips notes', () => {
   assert.equal(list[2].id, null);
 });
 
-test('search matches titles and the shown date, ignoring accents', () => {
+test('search matches titles only, ignoring accents', () => {
   const video = { title: 'Japón trip', date: '2024-03-09 10:00:00' };
   assert.ok(matchesQuery(video, 'japon'));
   assert.ok(matchesQuery(video, 'TRIP jap'));
-  assert.ok(matchesQuery(video, 'mar 2024'));
-  assert.ok(matchesQuery({ title: 'Review', date: '2020-04-01', label: 'Q2 2020' }, 'q2'));
+  assert.ok(!matchesQuery(video, '2024'));
   assert.ok(!matchesQuery(video, 'tokyo'));
+});
+
+test('formats durations like a track list', () => {
+  assert.equal(formatDuration(33), '0:33');
+  assert.equal(formatDuration(319), '5:19');
+  assert.equal(formatDuration(874), '14:34');
+  assert.equal(formatDuration(3723), '1:02:03');
+  assert.equal(formatDuration(0), '');
+  assert.equal(formatDuration(undefined), '');
 });
 
 test('dates from titles beat the upload date only with a month or quarter and a year', () => {

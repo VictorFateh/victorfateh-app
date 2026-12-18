@@ -131,8 +131,18 @@ export function monthLabel(date) {
 
 export function matchesQuery(video, query) {
   const fold = s => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
-  const haystack = fold(`${video.title} ${video.label || monthLabel(video.date)}`);
+  const haystack = fold(video.title);
   return fold(query).split(/\s+/).filter(Boolean).every(word => haystack.includes(word));
+}
+
+/** 319 → "5:19", 3723 → "1:02:03" */
+export function formatDuration(seconds) {
+  const s = Math.round(Number(seconds) || 0);
+  if (!s) return '';
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rest = pad(s % 60);
+  return h ? `${h}:${pad(m)}:${rest}` : `${m}:${rest}`;
 }
 
 /** Upload order, newest first by default; ties fall back to title. */

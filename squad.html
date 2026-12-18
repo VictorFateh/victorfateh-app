@@ -70,10 +70,7 @@
   <dialog id="player" class="player" aria-labelledby="player-title">
     <div id="player-frame" class="player-frame"></div>
     <div class="mt-4 flex items-start justify-between gap-4">
-      <div class="min-w-0">
-        <h2 id="player-title" class="text-lg font-medium text-white leading-snug"></h2>
-        <p id="player-date" class="mt-1 text-sm text-gray-400"></p>
-      </div>
+      <h2 id="player-title" class="min-w-0 text-lg font-medium text-white leading-snug"></h2>
       <button id="player-close" class="player-close" type="button" aria-label="Close video" autofocus>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
              stroke-linecap="round" aria-hidden="true">
@@ -85,7 +82,7 @@
 
   <script type="module">
     import vault from './squad/vault.json';
-    import { decryptVault, matchesQuery, monthLabel, sortVideos } from './scripts/squad-vault.mjs';
+    import { decryptVault, formatDuration, matchesQuery, sortVideos } from './scripts/squad-vault.mjs';
 
     const STORAGE_KEY = 'squad:pass';
     const $ = id => document.getElementById(id);
@@ -149,8 +146,6 @@
       return node;
     }
 
-    const dateLabel = video => video.label || monthLabel(video.date);
-
     function card(video) {
       const li = el('li');
       const link = el('a', 'row');
@@ -170,12 +165,11 @@
       play.innerHTML = '<span><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5Z"/></svg></span>';
       thumb.append(play);
 
-      const text = el('span', 'flex-1 min-w-0 sm:flex sm:items-baseline sm:justify-between sm:gap-4');
-      text.append(
-        el('span', 'row-title block font-medium text-white leading-snug', video.title),
-        el('span', 'mt-1 sm:mt-0 block flex-shrink-0 text-sm text-gray-400 tabular-nums', dateLabel(video)),
+      link.append(
+        thumb,
+        el('span', 'row-title flex-1 min-w-0 font-medium text-white leading-snug sm:text-[17px]', video.title),
+        el('span', 'row-duration', formatDuration(video.duration)),
       );
-      link.append(thumb, text);
       li.append(link);
       li.video = video;
       return li;
@@ -245,7 +239,6 @@
       frame.replaceChildren(iframe);
 
       $('player-title').textContent = video.title;
-      $('player-date').textContent = dateLabel(video);
       document.title = `${video.title} · Squad`;
       if (!player.open) player.showModal();
     }

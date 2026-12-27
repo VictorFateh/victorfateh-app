@@ -145,6 +145,11 @@ the page, in a frame as wide as the rest of the site, under the same Back link a
 the videos. A small map of the whole town sits in a corner of the frame and opens
 into the full map when pressed.
 
+The game is not open yet. `GAME_LIVE` at the top of the script in `squad.html` is
+`false`, so its tile is greyed out and says "Coming soon", and `#game` leads back
+to the landing. It still plays on `localhost`; add `?soon` there to see the tile
+as everyone else does. Set `GAME_LIVE` to `true` to open it.
+
 It is about real people, so, like the video list, the repo holds it in two parts:
 
 - `scripts/game/` is the engine: a tile map, a town and its people drawn in code,

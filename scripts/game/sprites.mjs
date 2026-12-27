@@ -680,6 +680,23 @@ export function drawProp(ctx, kind, x, y) {
       dot(ctx, '#e8b23a', cx - 3 + i * 2, fy - 15 + i * 2, 3, 2);
       dot(ctx, '#b8862a', cx - 3 + i * 2, fy - 13 + i * 2, 3, 1);
     }
+  } else if (kind === 'pole') {
+    // A low round stage with a brass pole up the middle.
+    dot(ctx, 'rgba(6,8,18,0.3)', cx - 9, fy, 18, 2);
+    dot(ctx, INK, cx - 9, fy - 5, 18, 6);
+    dot(ctx, INK, cx - 7, fy - 6, 14, 8);
+    dot(ctx, '#5a1f4a', cx - 8, fy - 4, 16, 4);
+    dot(ctx, '#b0307a', cx - 6, fy - 5, 12, 3);
+    dot(ctx, '#d2569c', cx - 6, fy - 5, 12, 1);
+    dot(ctx, '#f6c85a', cx - 7, fy - 1, 1, 1);
+    dot(ctx, '#f6c85a', cx - 3, fy, 1, 1);
+    dot(ctx, '#f6c85a', cx + 2, fy, 1, 1);
+    dot(ctx, '#f6c85a', cx + 6, fy - 1, 1, 1);
+    dot(ctx, INK, cx - 2, fy - 31, 4, 27);
+    dot(ctx, '#c9a23e', cx - 1, fy - 30, 2, 26);
+    dot(ctx, '#f3dc8a', cx - 1, fy - 30, 1, 26);
+    dot(ctx, INK, cx - 3, fy - 32, 6, 2);
+    dot(ctx, '#c9a23e', cx - 2, fy - 32, 4, 1);
   }
 }
 

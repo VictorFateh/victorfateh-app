@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
-  decryptVault, encryptVault, formatDuration, matchesQuery, monthLabel, parseVideoList, parseVimeoRef, sortVideos, squadRoute,
+  decryptVault, encryptVault, formatDuration, gameOpen, matchesQuery, monthLabel, parseVideoList, parseVimeoRef, sortVideos, squadRoute,
   titleDate,
 } from '../scripts/squad-vault.mjs';
 
@@ -105,4 +105,13 @@ test('the address decides between the landing, the library, a video and the game
   assert.deepEqual(squadRoute('#999', videos, true), { view: 'home' }, 'a video that is no longer there');
   assert.deepEqual(squadRoute('#nonsense', videos, true), { view: 'home' });
   assert.deepEqual(squadRoute(undefined), { view: 'home' });
+});
+
+test('the game stays shut until it is switched on, except where it is being made', () => {
+  assert.equal(gameOpen(false, 'www.example.com'), false);
+  assert.equal(gameOpen(true, 'www.example.com'), true);
+  assert.equal(gameOpen(false, '127.0.0.1'), true);
+  assert.equal(gameOpen(false, 'localhost', '?x=1'), true);
+  assert.equal(gameOpen(false, 'localhost', '?soon'), false, 'a way to see the shut tile while making it');
+  assert.equal(gameOpen(false, 'localhost.example.com'), false);
 });

@@ -25,6 +25,8 @@ const SAVE_KEY = 'squad:game';
 const TICK = 1 / 60;
 const WALK = 84;      // pixels a second
 const REACH = 24;     // how near you must be to talk to someone
+const FORGET = 96;    // how far you can wander from a conversation you walked out of before it is dropped
+const GONE = Symbol('gone');   // what a dropped conversation is unwound with
 const MAIN = '#a5b4fc', SIDE = '#fbbf24';   // the marker over the next stop: the story, or an errand for a friend
 const GAP = 8;        // trail points between one follower and the next
 const AROUND = [[1, 0], [-1, 0], [0, 1], [0, -1]];
@@ -72,6 +74,8 @@ export function createGame(world) {
   let vars, player, actors, byId, taken, lanes, chase, clock, secs, trail, inside, timers, queue;
   let busy = false, session = 0, mini = null, shake = 0, target = null, goal = null, goalText = null, goalsKey = null;
   let hudIn = 0, saveIn = 0, tipUntil = null, tipLeft = Infinity, live = false, arrowAt = null;
+  // A conversation the player began can be walked out of: `convo` is the one running, `parked` the one left waiting.
+  let convo = null, parked = null, armed = false, lean = 0;
 
   /** The town is painted the first time anything needs to see it, and its light worked out with it. */
   function getScene() {
@@ -118,6 +122,8 @@ export function createGame(world) {
     timers = [];
     queue = [];
     busy = false;
+    convo = null;
+    parked = null;
     mini = null;
     shake = 0;
     target = null;
@@ -128,7 +134,7 @@ export function createGame(world) {
   }
 
   function save() {
-    if (busy || !ui || vars.done) return;
+    if (busy || parked || !ui || vars.done) return;
     const data = {
       rev, vars, clock, secs, x: Math.round(player.x), y: Math.round(player.y), dir: player.dir,
       taken: [...taken], order: chase.order, at: chase.at,
@@ -185,21 +191,31 @@ export function createGame(world) {
 
   const sleep = seconds => new Promise(done => timers.push({ left: seconds, done }));
 
-  function trigger(ref) {
+  /** Queues a script. `talk` marks one the player started by talking, which they may walk out of. */
+  function trigger(ref, talk = false) {
     const steps = scriptOf(world, ref);
     if (!steps || !steps.length) return;
-    queue.push(steps);
-    if (!busy) drain();
+    queue.push({ steps, talk: talk ? ref : null });
+    // Anything else that starts ends a conversation left waiting; the queue then carries on from there.
+    if (parked) drop();
+    else if (!busy) drain();
   }
 
   async function drain() {
     const mine = session;
     busy = true;
     target = null;
-    try {
-      while (queue.length && mine === session) await run(queue.shift(), mine);
-    } catch (err) {
-      console.error(err);
+    armed = false;
+    while (queue.length && mine === session) {
+      const next = queue.shift();
+      // What a conversation may change before it is over is kept, so dropping it puts things back.
+      convo = next.talk ? { talk: next.talk, vars: { ...vars }, clock, open: true } : null;
+      try {
+        await run(next.steps, mine);
+      } catch (err) {
+        if (err !== GONE) console.error(err);
+      }
+      if (mine === session) convo = null;
     }
     if (mine !== session) return;
     ui.quiet();
@@ -208,14 +224,57 @@ export function createGame(world) {
     save();
   }
 
+  /**
+   * Walking out of a conversation leaves it waiting on the line it had reached.
+   * Talking to the same person again picks it up there; wandering off, or
+   * anything else starting, drops it, and it begins afresh next time.
+   */
+  function park() {
+    const spoke = actors.find(a => a.def.talk === convo.talk && !a.hidden && !a.window);
+    if (spoke) spoke.bubble = { text: '...', left: 1.6 };
+    return new Promise((back, gone) => {
+      parked = { talk: convo.talk, x: player.x, y: player.y, back, gone };
+      busy = false;
+    });
+  }
+
+  function resume() {
+    const was = parked;
+    parked = null;
+    busy = true;
+    target = null;
+    armed = false;
+    was.back();
+  }
+
+  function drop() {
+    const was = parked;
+    parked = null;
+    busy = true;
+    target = null;
+    vars = { ...convo.vars };
+    clock = convo.clock;
+    was.gone(GONE);
+  }
+
+  /** From here on the conversation has changed the town, so it has to be seen through. */
+  function commit() {
+    if (convo) convo.open = false;
+  }
+
   async function run(steps, mine) {
     for (const step of steps || []) {
       if (mine !== session) return;
-      if (typeof step === 'function') { step(); continue; }
+      if (typeof step === 'function') { commit(); step(); continue; }
       if (typeof step === 'string') {
         const line = parseLine(fill(step, now()), names);
-        turnTo(line.who);
-        await ui.say(line.who, line.text, names.get(line.who));
+        for (;;) {
+          turnTo(line.who);
+          const how = await ui.say(line.who, line.text, names.get(line.who));
+          if (how !== 'left' || mine !== session) break;
+          await park();
+          if (mine !== session) return;
+        }
         continue;
       }
       if ('if' in step) { await run(test(step.if, now()) ? step.then : step.else, mine); continue; }
@@ -251,7 +310,7 @@ export function createGame(world) {
         refreshHud();
         continue;
       }
-      if (step.tip !== undefined) { showTip(step); continue; }
+      if (step.tip !== undefined) { commit(); showTip(step); continue; }
       if (step.arrive) {
         audio.play('arrive');
         ui.arrive(fill(step.arrive.title || '', vars), fill(step.arrive.text || '', vars));
@@ -274,12 +333,14 @@ export function createGame(world) {
         continue;
       }
       if (step.ai) {
+        commit();
         const a = byId.get(step.ai);
         if (a) Object.assign(a, { ai: step.mode || 'stand', vx: 0, vy: 0, mood: 'idle', timer: 0, home: { x: a.x, y: a.y } });
         continue;
       }
-      if (step.place) { place(step); continue; }
+      if (step.place) { commit(); place(step); continue; }
       if (step.teleport) {
+        commit();
         player.x = mid(step.teleport[0]);
         player.y = foot(step.teleport[1]);
         player.dir = step.dir || player.dir;
@@ -291,6 +352,7 @@ export function createGame(world) {
 
       // Everything below takes a while, so the speech box steps aside first.
       ui.quiet();
+      if (!step.wait) commit();
       if (step.wait) await sleep(step.wait);
       else if (step.move) {
         const walking = send(step);
@@ -1018,7 +1080,8 @@ export function createGame(world) {
     if (press === 'action' && !busy && target) {
       audio.play('next');
       tipDone('talk');
-      trigger(target.talk);
+      if (parked && parked.talk === target.talk) resume();
+      else trigger(target.talk, true);
     }
   }
 
@@ -1045,6 +1108,25 @@ export function createGame(world) {
     if (busy) {
       stride(player, false, dt);
       if (live) ui.setLive(live = false);
+      // A fresh push on the stick or the keys, while a line is up, walks out of the conversation.
+      if (convo && convo.open && ui.saying) {
+        const push = input.axis();
+        if (!push.x && !push.y) { armed = true; lean = 0; }
+        else if (armed && (lean += dt) > 0.1) { armed = false; lean = 0; ui.leave(); }
+      } else {
+        lean = 0;
+      }
+      return;
+    }
+
+    if (parked) {
+      // Nothing else in town starts while a conversation is waiting close by.
+      walk(dt);
+      secs += dt;
+      if (player.flash <= 0 && struck(player)) crash();
+      if (parked && Math.hypot(player.x - parked.x, player.y - parked.y) > FORGET) drop();
+      target = busy ? null : findTarget();
+      if (live !== !!target) ui.setLive(live = !!target);
       return;
     }
 
@@ -1385,7 +1467,7 @@ export function createGame(world) {
         return {
           at: tile(player), px: [Math.round(player.x), Math.round(player.y)], dir: player.dir,
           vars: { ...now() }, secs: Math.round(secs),
-          busy, waiting: !!(ui && ui.waiting), mini: !!mini, game: mini && mini.peek ? mini.peek() : null,
+          busy, parked: !!parked, open: !!(convo && convo.open), waiting: !!(ui && ui.waiting), mini: !!mini, game: mini && mini.peek ? mini.peek() : null,
           canTalk: !!target, goal: goalText,
           chaser: c ? { name: c.def.name, phase: c.phase, at: tile(c) } : null,
           actors: Object.fromEntries(actors.filter(a => a.id).map(a => [a.id, {

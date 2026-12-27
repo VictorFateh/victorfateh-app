@@ -309,7 +309,7 @@ const STEP_KEYS = [
 export const GAMES = ['steady', 'pour'];
 
 /** The fixed things an actor can be instead of a person. */
-export const PROPS = ['sign', 'table', 'lumber', 'bench', 'swing', 'slide', 'car'];
+export const PROPS = ['sign', 'table', 'lumber', 'bench', 'swing', 'slide', 'pole', 'car'];
 
 /** A script is a list of steps, or the name of a shared one in world.scripts. */
 export function scriptOf(world, ref) {
@@ -373,7 +373,7 @@ export const LOOK_WORDS = {
  *              ai: stand | wander | skittish | follow, tuned by speed, roam, rest, scare, wily (0 to 1: how hard it avoids
  *              the corners of its pen), pen [x, y, w, h], yap
  *              window: [buildingId, n]  at an upstairs window, not on the ground
- *              prop: sign | table | lumber | bench | swing | slide | car  a thing, not a person (block: true makes it solid);
+ *              prop: sign | table | lumber | bench | swing | slide | pole | car  a thing, not a person (block: true makes it solid);
  *                a car is parked on the road, two tiles long from (x, y) the way `dir` points, in `color`, with
  *                `roof: rack | boat` if it carries something, and people can hide behind it
  *              dog: true  four legs;  turn: false  never turns to face you;  loose: true  need not be reachable at the start

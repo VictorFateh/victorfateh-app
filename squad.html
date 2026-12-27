@@ -97,7 +97,11 @@
 
   <script type="module">
     import vault from './squad/vault.json';
-    import { decryptVault, formatDuration, matchesQuery, sortVideos, squadRoute } from './scripts/squad-vault.mjs';
+    import { decryptVault, formatDuration, gameOpen, matchesQuery, sortVideos, squadRoute } from './scripts/squad-vault.mjs';
+
+    // The game is not finished. Until this is true its tile says "Coming soon" and its address leads nowhere.
+    const GAME_LIVE = false;
+    const GAME_OPEN = gameOpen(GAME_LIVE, location.hostname, location.search);
 
     const STORAGE_KEY = 'squad:pass';
     const HERE = location.pathname + location.search;   // the landing's own address
@@ -182,7 +186,7 @@
     // and a video's number), so links can be shared and the browser's Back works.
 
     const address = hash => (hash ? `#${hash}` : HERE);
-    const route = () => squadRoute(location.hash, videos, !!game);
+    const route = () => squadRoute(location.hash, videos, !!game && GAME_OPEN);
 
     /** Shows whatever the address says: the page, then the video window over it if there is one. */
     function sync(fromHistory) {
@@ -238,7 +242,7 @@
       const tile = e.target.closest('a.tile');
       if (!tile || !plainClick(e)) return;
       e.preventDefault();
-      if (tile !== gameTile || game) go(tile.hash.slice(1));
+      if (tile !== gameTile || (game && GAME_OPEN)) go(tile.hash.slice(1));
     });
 
     // Back leaves the library or the game for the landing, and the landing for the rest of the site.
@@ -424,6 +428,14 @@
         gameTile.classList.remove('is-loading');
         gameTile.removeAttribute('aria-busy');
         gameTile.removeAttribute('aria-label');
+        if (!GAME_OPEN) {
+          // Still being made: the tile shows what is coming and goes nowhere.
+          gameTile.classList.add('is-soon');
+          gameTile.removeAttribute('href');
+          gameTile.setAttribute('aria-disabled', 'true');
+          picture.append(el('span', 'soon', 'Coming soon'));
+          if (location.hash === '#game') history.replaceState(null, '', HERE);
+        }
         // On a developer's own machine, let the console poke at the game.
         if (['localhost', '127.0.0.1'].includes(location.hostname)) window.squadGame = game;
       } catch (e) {

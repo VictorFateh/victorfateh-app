@@ -161,6 +161,15 @@ export function sortVideos(videos, order = 'newest') {
  *
  * Until the game has loaded, and for anything unrecognised, it is the landing.
  */
+/**
+ * Whether the game can be played yet. Until it is switched on it only runs on
+ * the machine it is being made on, and `?soon` there shows what everyone else sees.
+ */
+export function gameOpen(live, hostname = '', search = '') {
+  if (live) return true;
+  return ['localhost', '127.0.0.1'].includes(hostname) && !/[?&]soon\b/.test(search);
+}
+
 export function squadRoute(hash, videos = [], gameReady = false) {
   const id = String(hash || '').replace(/^#/, '');
   if (id === 'game') return { view: gameReady ? 'game' : 'home' };

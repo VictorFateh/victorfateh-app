@@ -337,6 +337,14 @@ export function createUI(root, on) {
     pickAt(cur.sel);
   }
 
+  /** Walks out on a line: the box goes away and whoever was waiting on it is told. */
+  function leave() {
+    if (!cur || cur.kind !== 'say') return;
+    clearInterval(timer);
+    talk.hidden = true;
+    close('left');
+  }
+
   function move(by) {
     if (!cur || cur.typing || !cur.buttons.length) return;
     const count = cur.buttons.length;
@@ -419,9 +427,10 @@ export function createUI(root, on) {
   return {
     stage, canvas, pad, act, mapCanvas, full, leaveFull, tip, arrive,
     get touch() { return touch; },
-    say, choose, card, press, move, quiet,
+    say, choose, card, press, move, leave, quiet,
     pick: index => pickAt(index),
     get waiting() { return !!cur; },
+    get saying() { return !!cur && cur.kind === 'say'; },
     guard(ms) { quietUntil = now() + ms; },
 
     setGoal(text, side) {

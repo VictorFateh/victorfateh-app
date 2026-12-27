@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
-  decryptVault, encryptVault, formatDuration, matchesQuery, monthLabel, parseVideoList, parseVimeoRef, sortVideos, titleDate,
+  decryptVault, encryptVault, formatDuration, matchesQuery, monthLabel, parseVideoList, parseVimeoRef, sortVideos, squadRoute,
+  titleDate,
 } from '../scripts/squad-vault.mjs';
 
 test('vault round-trips and rejects the wrong password', async () => {
@@ -71,8 +72,8 @@ test('formats durations like a track list', () => {
 });
 
 test('dates from titles beat the upload date only with a month or quarter and a year', () => {
-  assert.deepEqual(titleDate('Q2 2020 | Cuck Squad Review'), { date: '2020-04-01', label: 'Q2 2020' });
-  assert.deepEqual(titleDate('Dec 2019 | Cuck Squad Review'), { date: '2019-12-01', label: 'Dec 2019' });
+  assert.deepEqual(titleDate('Q2 2020 | Quarterly Review'), { date: '2020-04-01', label: 'Q2 2020' });
+  assert.deepEqual(titleDate('Dec 2019 | Year in Review'), { date: '2019-12-01', label: 'Dec 2019' });
   assert.deepEqual(titleDate('Trip — September 2018'), { date: '2018-09-01', label: 'Sep 2018' });
   assert.equal(titleDate('Q3 Trailer'), null);
   assert.equal(titleDate('Q Something 2025'), null);
@@ -91,4 +92,17 @@ test('sorts by upload time either way', () => {
   assert.deepEqual(sortVideos(videos).map(v => v.title), ['A', 'B', 'C']);
   assert.deepEqual(sortVideos(videos, 'oldest').map(v => v.title), ['C', 'B', 'A']);
   assert.equal(videos[0].title, 'B', 'does not mutate the input');
+});
+
+test('the address decides between the landing, the library, a video and the game', () => {
+  const videos = [{ id: '111', title: 'One' }, { id: '222', title: 'Two' }];
+  assert.deepEqual(squadRoute('', videos, true), { view: 'home' });
+  assert.deepEqual(squadRoute('#videos', videos, true), { view: 'videos' });
+  assert.deepEqual(squadRoute('#222', videos, true), { view: 'videos', video: videos[1] });
+  assert.deepEqual(squadRoute('222', videos), { view: 'videos', video: videos[1] });
+  assert.deepEqual(squadRoute('#game', videos, true), { view: 'game' });
+  assert.deepEqual(squadRoute('#game', videos, false), { view: 'home' }, 'the landing waits while the game loads');
+  assert.deepEqual(squadRoute('#999', videos, true), { view: 'home' }, 'a video that is no longer there');
+  assert.deepEqual(squadRoute('#nonsense', videos, true), { view: 'home' });
+  assert.deepEqual(squadRoute(undefined), { view: 'home' });
 });

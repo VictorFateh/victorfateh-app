@@ -13,24 +13,15 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import readline from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import {
   decryptVault, encryptVault, monthLabel, parseVideoList, parseVimeoRef, sortVideos, titleDate,
 } from './squad-vault.mjs';
+import { askPassword } from './squad-password.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const LIST_FILE = path.join(ROOT, 'squad/videos.txt');
 const VAULT_FILE = path.join(ROOT, 'squad/vault.json');
-
-async function askPassword() {
-  if (process.env.SQUAD_PASSWORD) return process.env.SQUAD_PASSWORD;
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  const answer = await rl.question('Squad password: ');
-  rl.close();
-  if (!answer) throw new Error('No password given.');
-  return answer;
-}
 
 /** Custom names (vimeo.com/user/name) redirect to the numeric share link. */
 async function resolveCustomUrl(entry) {

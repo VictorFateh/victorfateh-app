@@ -25,8 +25,8 @@
 <body class="bg-dark-bg text-dark-text antialiased">
   <main class="py-16 md:py-24 animate-fade-in">
 
-    <a href="/" class="accent-link inline-flex items-center gap-1 text-sm">&larr; Back</a>
-    <h1 class="sr-only">Videos</h1>
+    <a id="back" href="/" class="accent-link inline-flex items-center gap-1 text-sm">&larr; Back</a>
+    <h1 class="sr-only">Squad</h1>
 
     <form id="gate" class="gate mt-10" autocomplete="off">
       <div id="gate-field" class="gate-field">
@@ -42,7 +42,18 @@
       <p id="gate-error" class="gate-error" role="alert"></p>
     </form>
 
-    <section id="library" class="reveal" hidden>
+    <nav id="hub" class="hub reveal mt-10" aria-label="Squad" hidden>
+      <a id="to-videos" class="tile" href="#videos">
+        <span class="thumb"><span id="wall" class="wall"></span></span>
+        <span class="tile-title">Videos</span>
+      </a>
+      <a id="to-game" class="tile is-loading" href="#game" aria-label="Game" aria-busy="true">
+        <span class="thumb"></span>
+        <span class="tile-title"><span class="wait-line"></span></span>
+      </a>
+    </nav>
+
+    <section id="library" class="reveal" aria-label="Videos" hidden>
       <div class="toolbar mt-10">
         <label class="search">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -65,6 +76,10 @@
       <p id="empty" class="mt-10 text-gray-400" hidden></p>
     </section>
 
+    <section id="game" class="game reveal mt-10" aria-label="Game" hidden>
+      <div id="game-root"></div>
+    </section>
+
   </main>
 
   <dialog id="player" class="player" aria-labelledby="player-title">
@@ -82,19 +97,29 @@
 
   <script type="module">
     import vault from './squad/vault.json';
-    import { decryptVault, formatDuration, matchesQuery, sortVideos } from './scripts/squad-vault.mjs';
+    import { decryptVault, formatDuration, matchesQuery, sortVideos, squadRoute } from './scripts/squad-vault.mjs';
 
     const STORAGE_KEY = 'squad:pass';
+    const HERE = location.pathname + location.search;   // the landing's own address
     const $ = id => document.getElementById(id);
     const form = $('gate'), field = $('gate-field');
     const password = $('password'), submit = $('gate-submit'), error = $('gate-error');
+    const back = $('back'), hub = $('hub'), wall = $('wall'), gameTile = $('to-game');
     const library = $('library'), grid = $('grid'), search = $('search');
     const sort = $('sort'), sortLabel = $('sort-label'), empty = $('empty');
     const player = $('player'), frame = $('player-frame');
+    const gameBox = $('game');
 
     let videos = [];
     let order = 'newest';
-    let pushedHash = false;
+    let key = '';         // the password that opened the videos; the game opens with it too
+    let game = null;      // the game, once it has loaded
+    let inside = false;   // true once the password has worked
+    let shown = '';       // the page showing: 'home', 'videos' or 'game'
+    let gameOn = false;   // whether the game is running
+    let playing = '';     // the id of the video in the player
+    let headed = null;    // where a step back is meant to land
+    let leftAt = 0;       // and when it set off
 
     function store(value) {
       try { value ? localStorage.setItem(STORAGE_KEY, value) : localStorage.removeItem(STORAGE_KEY); } catch (e) {}
@@ -104,20 +129,34 @@
       try { return localStorage.getItem(STORAGE_KEY); } catch (e) { return null; }
     }
 
+    function el(tag, className, text) {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text) node.textContent = text;
+      return node;
+    }
+
+    const plainClick = e => e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey;
+
     // ── Gate ──────────────────────────────────────────────────────────────────
 
     // Rejects only on a wrong password; errors after that must not log anyone out.
     async function unlock(pass) {
       const data = await decryptVault(vault, pass);
       store(pass);
+      key = pass;
       return data.videos || [];
     }
 
     function enter(list) {
       videos = list;
+      inside = true;
       form.remove();
       document.documentElement.classList.remove('has-pass');
-      showLibrary();
+      hangWall();
+      render();
+      sync();
+      loadGame();
     }
 
     function wrongPassword() {
@@ -137,13 +176,124 @@
       unlock(password.value).then(enter, wrongPassword);
     });
 
+    // ── Getting around ────────────────────────────────────────────────────────
+
+    // The landing offers the ways in. Each has an address of its own (#videos, #game,
+    // and a video's number), so links can be shared and the browser's Back works.
+
+    const address = hash => (hash ? `#${hash}` : HERE);
+    const route = () => squadRoute(location.hash, videos, !!game);
+
+    /** Shows whatever the address says: the page, then the video window over it if there is one. */
+    function sync(fromHistory) {
+      if (!inside) return;
+      const { view, video } = route();
+
+      const page = view === 'videos' || view === 'game' ? view : 'home';
+      if (page !== shown) {
+        shown = page;
+        hub.hidden = page !== 'home';
+        library.hidden = page !== 'videos';
+        gameBox.hidden = page !== 'game';
+        back.href = page === 'home' ? '/' : HERE;
+        if (!fromHistory) window.scrollTo(0, 0);
+      }
+
+      if (view === 'game') showGame(); else hideGame();
+      if (video) openVideo(video); else hidePlayer();
+
+      const name = video ? video.title : view === 'game' ? game.title || 'Game' : view === 'videos' ? 'Videos' : '';
+      document.title = name ? `${name} · Squad` : 'Squad';
+    }
+
+    /** One level in: from the landing to the library or the game, from the library to a video. */
+    function go(hash) {
+      headed = null;
+      history.pushState({ up: true }, '', address(hash));
+      sync();
+    }
+
+    /** One level out. Steps back through the browser's history when that leads there. */
+    function up() {
+      if (headed !== null && performance.now() - leftAt < 1000) return;   // already on the way out
+      const parent = route().video ? 'videos' : '';
+      if (history.state && history.state.up) {
+        headed = parent;
+        leftAt = performance.now();
+        history.back();
+      } else {
+        history.replaceState(null, '', address(parent));
+        sync();
+      }
+    }
+
+    window.addEventListener('popstate', () => {
+      // A step back can land further out than it was headed, after a link straight to a video.
+      if (headed !== null && location.hash.slice(1) !== headed) history.pushState({ up: true }, '', address(headed));
+      headed = null;
+      sync(true);
+    });
+
+    hub.addEventListener('click', e => {
+      const tile = e.target.closest('a.tile');
+      if (!tile || !plainClick(e)) return;
+      e.preventDefault();
+      if (tile !== gameTile || game) go(tile.hash.slice(1));
+    });
+
+    // Back leaves the library or the game for the landing, and the landing for the rest of the site.
+    back.addEventListener('click', e => {
+      if (shown === 'home' || !plainClick(e)) return;
+      e.preventDefault();
+      up();
+    });
+
     // ── Library ───────────────────────────────────────────────────────────────
 
-    function el(tag, className, text) {
-      const node = document.createElement(tag);
-      if (className) node.className = className;
-      if (text) node.textContent = text;
-      return node;
+    /** How much there is to look at in a thumbnail: colour first, then light. A black title card scores nothing. */
+    function liveliness(img) {
+      try {
+        const canvas = el('canvas');
+        canvas.width = 16;
+        canvas.height = 9;
+        const paint = canvas.getContext('2d');
+        paint.drawImage(img, 0, 0, 16, 9);
+        const px = paint.getImageData(0, 0, 16, 9).data;
+        let score = 0;
+        for (let i = 0; i < px.length; i += 4) {
+          const most = Math.max(px[i], px[i + 1], px[i + 2]), least = Math.min(px[i], px[i + 1], px[i + 2]);
+          score += (most - least) * 3 + most;
+        }
+        return score;
+      } catch (e) {
+        return 0;   // a picture that may be shown but not read
+      }
+    }
+
+    /** The library's picture on the landing: a square of its thumbnails, the ones with the most to look at. */
+    async function hangWall() {
+      const got = [];
+      const all = Promise.all(sortVideos(videos).filter(video => video.thumb).map((video, i) => new Promise(done => {
+        const img = el('img');
+        img.crossOrigin = 'anonymous';   // asks for a copy that liveliness() may read
+        img.alt = '';
+        img.decoding = 'async';
+        img.onload = () => { got[i] = img; done(); };
+        img.onerror = () => {
+          if (img.crossOrigin === null) return done();
+          img.removeAttribute('crossorigin');   // fall back to one that can only be shown
+          img.src = video.thumb;
+        };
+        img.src = video.thumb;
+      })));
+      await Promise.race([all, new Promise(done => setTimeout(done, 4000))]);
+
+      const images = got.filter(Boolean);
+      const across = images.length >= 9 ? 3 : images.length >= 4 ? 2 : 1;
+      const best = images.map(img => [liveliness(img), img]).sort((a, b) => b[0] - a[0]).slice(0, across * across);
+      const picked = new Set(best.map(pair => pair[1]));
+      wall.style.setProperty('--across', across);
+      wall.replaceChildren(...images.filter(img => picked.has(img)));   // newest first, as in the library
     }
 
     function card(video) {
@@ -165,11 +315,8 @@
       play.innerHTML = '<span><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13a1 1 0 0 0 1.5.86l10.5-6.5a1 1 0 0 0 0-1.72L9.5 4.64A1 1 0 0 0 8 5.5Z"/></svg></span>';
       thumb.append(play);
 
-      link.append(
-        thumb,
-        el('span', 'row-title flex-1 min-w-0 font-medium text-white leading-snug sm:text-[17px]', video.title),
-        el('span', 'row-duration', formatDuration(video.duration)),
-      );
+      const title = el('span', 'row-title flex-1 min-w-0 font-medium text-white leading-snug sm:text-[17px]', video.title);
+      link.append(thumb, title, el('span', 'row-duration', formatDuration(video.duration)));
       li.append(link);
       li.video = video;
       return li;
@@ -180,21 +327,15 @@
       filter();
     }
 
-    function showLibrary() {
-      render();
-      library.hidden = false;
-      syncFromHash();
-    }
-
     function filter() {
       const query = search.value.trim();
-      let shown = 0;
+      let shownRows = 0;
       for (const li of grid.children) {
         const match = !query || matchesQuery(li.video, query);
         li.hidden = !match;
-        if (match) shown++;
+        if (match) shownRows++;
       }
-      empty.hidden = shown > 0;
+      empty.hidden = shownRows > 0;
       empty.textContent = videos.length ? `Nothing matches “${query}”` : 'No videos yet.';
     }
 
@@ -223,9 +364,19 @@
       search.focus();
     });
 
+    grid.addEventListener('click', e => {
+      const link = e.target.closest('a.row');
+      if (!link || !plainClick(e)) return;
+      e.preventDefault();
+      go(link.dataset.id);
+    });
+
     // ── Player ────────────────────────────────────────────────────────────────
 
     function openVideo(video) {
+      if (playing === video.id) return;   // already on: leave it playing
+      playing = video.id;
+
       const params = new URLSearchParams({
         autoplay: '1', dnt: '1', title: '0', byline: '0', portrait: '0', color: '818cf8',
       });
@@ -239,54 +390,63 @@
       frame.replaceChildren(iframe);
 
       $('player-title').textContent = video.title;
-      document.title = `${video.title} · Squad`;
       if (!player.open) player.showModal();
     }
 
     function hidePlayer() {
+      playing = '';
       if (player.open) player.close();
       frame.replaceChildren();
-      document.title = 'Squad';
     }
 
-    function closeVideo() {
-      if (pushedHash) {
-        pushedHash = false;
-        history.back();
-      } else {
-        history.replaceState(null, '', location.pathname + location.search);
-        hidePlayer();
-      }
-    }
-
-    function syncFromHash() {
-      const id = location.hash.slice(1);
-      const video = id && videos.find(v => v.id === id);
-      if (video) openVideo(video);
-      else hidePlayer();
-    }
-
-    grid.addEventListener('click', e => {
-      const link = e.target.closest('a.row');
-      if (!link || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
-      e.preventDefault();
-      history.pushState(null, '', `#${link.dataset.id}`);
-      pushedHash = true;
-      syncFromHash();
-    });
-
-    window.addEventListener('popstate', () => {
-      pushedHash = false;
-      syncFromHash();
-    });
-
-    $('player-close').addEventListener('click', closeVideo);
-    player.addEventListener('cancel', e => { e.preventDefault(); closeVideo(); });
+    $('player-close').addEventListener('click', up);
+    player.addEventListener('cancel', e => { e.preventDefault(); up(); });
     player.addEventListener('click', e => {
       const r = player.getBoundingClientRect();
       const outside = e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
-      if (e.target === player && outside) closeVideo();
+      if (e.target === player && outside) up();
     });
+
+    // ── Game ──────────────────────────────────────────────────────────────────
+
+    // The game is a second encrypted file. It loads once the landing is showing,
+    // and its tile simply goes away if it cannot be opened.
+    async function loadGame() {
+      try {
+        const { openGame } = await import('./scripts/game/index.mjs');
+        game = await openGame(key);
+
+        const [picture, title] = gameTile.children;
+        const cover = el('canvas');
+        game.paintCover(cover);
+        picture.append(cover);
+        title.textContent = game.title || 'Game';
+        gameTile.classList.remove('is-loading');
+        gameTile.removeAttribute('aria-busy');
+        gameTile.removeAttribute('aria-label');
+        // On a developer's own machine, let the console poke at the game.
+        if (['localhost', '127.0.0.1'].includes(location.hostname)) window.squadGame = game;
+      } catch (e) {
+        game = null;
+        gameTile.remove();
+        if (location.hash === '#game') history.replaceState(null, '', HERE);
+      }
+      sync();
+    }
+
+    // The game runs in the page, under the same Back link as the library. Leaving
+    // it pauses it, and progress is saved either way.
+    function showGame() {
+      if (gameOn) return;
+      gameOn = true;
+      game.mount($('game-root'), { onExit: up });
+    }
+
+    function hideGame() {
+      if (!gameOn) return;
+      gameOn = false;
+      game.pause();
+    }
 
     // ── Start ─────────────────────────────────────────────────────────────────
 

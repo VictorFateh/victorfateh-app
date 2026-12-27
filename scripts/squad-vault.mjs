@@ -150,3 +150,21 @@ export function sortVideos(videos, order = 'newest') {
   const sign = order === 'oldest' ? -1 : 1;
   return [...videos].sort((a, b) => sign * b.date.localeCompare(a.date) || a.title.localeCompare(b.title));
 }
+
+/**
+ * Where an address on the squad page points, from the part after the #:
+ *
+ *   (nothing)   the landing, where you pick       { view: 'home' }
+ *   videos      the library                       { view: 'videos' }
+ *   <video id>  the library, with a video playing { view: 'videos', video }
+ *   game        the game                          { view: 'game' }
+ *
+ * Until the game has loaded, and for anything unrecognised, it is the landing.
+ */
+export function squadRoute(hash, videos = [], gameReady = false) {
+  const id = String(hash || '').replace(/^#/, '');
+  if (id === 'game') return { view: gameReady ? 'game' : 'home' };
+  if (id === 'videos') return { view: 'videos' };
+  const video = id ? videos.find(v => v.id === id) : null;
+  return video ? { view: 'videos', video } : { view: 'home' };
+}

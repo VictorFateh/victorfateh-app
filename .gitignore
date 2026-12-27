@@ -8,3 +8,8 @@ dist
 .claude
 # Squad: plaintext unlisted Vimeo links stay local; only squad/vault.json is committed
 squad/videos.txt
+# Squad game: the world is about real people, so its source stays local; only squad/game.json is committed
+squad/game/
+
+# Files sent back and forth while working. Never part of the site.
+Claude outputs/

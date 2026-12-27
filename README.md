@@ -97,13 +97,30 @@ export unpinned entries with their notes and Google Maps search links for review
 Run `npm test` for travel search, link, coordinate and data regression checks; run
 `npm run build` to produce the deployable `dist/` directory.
 
+## Squad
+
+`/squad` is a password-gated page for friends. It is linked from nowhere, carries
+`noindex` (meta tag plus an `X-Robots-Tag` header in `netlify.toml`), and is
+deliberately left out of `robots.txt` and `sitemap.xml`.
+
+Past the password it opens on a landing with a tile for each thing there is to do.
+Each has an address of its own, so a link can go straight to it and the browser's
+Back button works:
+
+| Address | Shows |
+| --- | --- |
+| `/squad` | the landing |
+| `/squad#videos` | the video library |
+| `/squad#<video id>` | the library, with that video playing |
+| `/squad#game` | the game |
+
+`squadRoute` in `scripts/squad-vault.mjs` turns an address into what to show. To add
+another tile, give it an address there and a link in the `#hub` list in `squad.html`.
+
 ## Squad videos
 
-`/squad` is a password-gated library of unlisted Vimeo videos for friends. It is
-linked from nowhere, carries `noindex` (meta tag plus an `X-Robots-Tag` header in
-`netlify.toml`), and is deliberately left out of `robots.txt` and `sitemap.xml`.
-
-This repo is public, so the video list is committed only in encrypted form:
+The library holds unlisted Vimeo videos. This repo is public, so the list is
+committed only in encrypted form:
 
 1. Put one Vimeo link per line in `squad/videos.txt` (gitignored). Share links,
    manage links, player URLs and pasted embed codes all work; unlisted videos need
@@ -119,3 +136,40 @@ The password is never stored in the repo. Run `npm run squad -- --decrypt` to pr
 the stored list back in `videos.txt` format. The gate stops casual visitors, not a
 determined attacker who tries short passwords; the private Vimeo hash is the real
 secret, so use Vimeo's domain-level embed restriction for anything sensitive.
+
+## Squad game
+
+The other tile is a small walk-around game. It loads only after the password has
+worked, and its tile takes its name and picture from the game itself. It plays in
+the page, in a frame as wide as the rest of the site, under the same Back link as
+the videos. A small map of the whole town sits in a corner of the frame and opens
+into the full map when pressed.
+
+It is about real people, so, like the video list, the repo holds it in two parts:
+
+- `scripts/game/` is the engine: a tile map, a town and its people drawn in code,
+  and a small script language for conversations and errands. It names no place and
+  no person.
+- The world it plays (map, characters, dialogue) is `squad/game/world.json`, which is
+  gitignored. `npm run squad:game` checks it, then writes `squad/game.json`,
+  compressed and encrypted with the same password as the videos. Commit that file.
+
+`npm run squad:game -- --check` checks without writing: every door, person and item
+must be reachable from the start, and every script must refer to things that exist.
+`-- --map` prints the map one character per tile, which helps when placing things.
+On a new machine, `-- --decrypt` restores `world.json` from the committed file.
+
+Nothing in the game is an image file. The town is painted once as it looks on a
+bright day, with whatever lines its streets (trees, poles, signs, bins) set out by
+rule (`terrain.mjs`). Each frame is then lit for the hour on the game's clock:
+cloud shadows by day, and dusk, lamps and lit windows only if the clock gets that
+far, with a shower when the world's weather says so (`light.mjs`). A person is a short description
+(hair, beard, build, clothes, expression) that draws both the walking figure
+(`sprites.mjs`) and the close-up beside their lines (`faces.mjs`). Photographs of
+anybody stay out of the repo, encrypted or not.
+
+What a world may contain is listed above `validateWorld` in `scripts/game/world.mjs`.
+`tests/game-world.test.mjs` exercises the rules with a made-up town. Keep it that
+way: real names and dialogue belong in the world file only, never in code, comments,
+tests or commit messages. A saved game is tied to the exact world it was played in,
+so publishing a change to the world starts everyone from the beginning.

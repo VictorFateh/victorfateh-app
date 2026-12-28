@@ -26,6 +26,7 @@
 import { TILE as T, hash2, doorStep, propTiles } from './world.mjs';
 import { dot, shade, mix, disc, stamp, outline, sheet, bayer, posterize, radial, drawText, textWidth } from './pixels.mjs';
 import { skyAt } from './light.mjs';
+import { WIND, gust, sway, snap } from './wind.mjs';
 
 const WARM = '#ffb866', AMBER = '#ffcf7d', COOL = '#cfe2ff', TV = '#8fb6ff', LED = '#e4edff';
 
@@ -1434,7 +1435,7 @@ function furnish(ctx, map, world, plan, out) {
           for (let s = -3; s < 4; s += 2) dot(ctx, '#5d5247', bx + s, by - 2, 1, 4);
         }
         disc(ctx, dim(0.2), bx + (town ? 4 : 6), by + 2, town ? 6 : 9, town ? 2.5 : 3.5);
-        put(sprite, bx, by);
+        put(sprite, bx, by, { sway: town ? 1.3 : 1.7, pink: town ? pick % kit.small.length === 1 : pick % kit.street.length >= 4 });
       } else if (town) {
         if (roll < 0.09) {
           // A blue staple rack, more often than not with a bike locked to it.
@@ -1547,10 +1548,74 @@ export function paintGround(map, world = {}) {
   out.rows = Array.from({ length: map.h }, () => []);
   for (const d of out.decor) out.rows[Math.max(0, Math.min(map.h - 1, Math.floor(d.y / T)))].push(d);
   out.trees = treeSprites();
+  alive(ctx, map, buildings, out);
   out.screens = out.lights.filter(l => l.kind === 'tv');
   out.wet = (px, py) => WET.has(at(map, Math.floor(px / T), Math.floor(py / T)));
   out.mini = paintMini(map, buildings);
   return out;
+}
+
+/** A soft patch of shade with a dithered edge, for the crown of a tree to throw on the ground. */
+function softShadow(w, h, strength = 0.2) {
+  const canvas = sheet(w, h), g = canvas.getContext('2d');
+  const image = g.createImageData(w, h), px = image.data;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const dx = (x + 0.5 - w / 2) / (w / 2), dy = (y + 0.5 - h / 2) / (h / 2);
+      const a = Math.max(0, 1 - dx * dx - dy * dy) * 1.6;
+      const i = (y * w + x) * 4;
+      px[i] = 14;
+      px[i + 1] = 22;
+      px[i + 2] = 40;
+      px[i + 3] = Math.round((Math.min(3, Math.floor(a * 3 + bayer(x, y))) / 3) * strength * 255);
+    }
+  }
+  g.putImageData(image, 0, 0);
+  return canvas;
+}
+
+const LAWN_INK = new Set([...GRASS, '#4f8a41', '#8cc66d', '#568f45', '#84be67'].map(hex => parseInt(hex.slice(1), 16)));
+
+/**
+ * What the wind needs to know about the finished picture: which trees may throw
+ * a moving shadow (not those hard against a building), where the leafy crowns
+ * are (leaves and petals come off them), and a few spots of open lawn on each
+ * grass tile where a blade can catch the light. The lawn is read back from the
+ * painting itself, so paths, shadows and whatever else was laid over the grass
+ * are left alone.
+ */
+function alive(ctx, map, buildings, out) {
+  const blocks = buildings.filter(b => (b.kind || 'house') !== 'cart').map(b => ({ x: b.x * T, y: b.y * T, w: b.w * T, h: b.h * T }));
+  const open = (x0, y0, x1, y1) => !blocks.some(b => x1 > b.x && x0 < b.x + b.w && y1 > b.y && y0 < b.y + b.h);
+  out.soft = [softShadow(30, 12), softShadow(22, 9)];
+  out.shaded = new Uint8Array(map.w * map.h);
+  out.blades = new Int16Array(map.w * map.h * 3).fill(-1);
+  out.canopies = [];
+  for (let y = 0; y < map.h; y++) {
+    const row = map.rows[y];
+    let px = null;
+    for (let x = 0; x < map.w; x++) {
+      const i = y * map.w + x;
+      if (row[x] === 'T') {
+        const kind = treeAt(x, y);
+        out.shaded[i] = open(x * T - 2, y * T + 9, x * T + 30, y * T + 23) ? 1 : 0;
+        if (kind >= 4) out.canopies.push({ x: x * T + 8, y: y * T + 15, h: Math.round(out.trees[kind].height * 0.55), pink: kind === 7 });
+      } else if (row[x] === '.') {
+        if (!px) px = ctx.getImageData(0, y * T, map.w * T, T).data;
+        let found = 0;
+        for (let n = 0; n < 7 && found < 3; n++) {
+          const ox = Math.floor(hash2(x * 5 + n, y, 171) * T), oy = Math.floor(hash2(x, y * 5 + n, 172) * T);
+          const at4 = (oy * map.w * T + x * T + ox) * 4;
+          if (px[at4 + 3] === 255 && LAWN_INK.has((px[at4] << 16) | (px[at4 + 1] << 8) | px[at4 + 2])) out.blades[i * 3 + found++] = oy * T + ox;
+        }
+      }
+    }
+  }
+  for (const d of out.decor) {
+    if (!d.sway) continue;
+    d.shade = open(d.x - 6, d.y - 4, d.x + 22, d.y + 9);
+    out.canopies.push({ x: d.x, y: d.y, h: Math.round(d.sprite.height * 0.55), pink: !!d.pink });
+  }
 }
 
 const MINI = {
@@ -1612,15 +1677,79 @@ function blit(ctx, image, cam, vw, vh) {
   if (sw > 0 && sh > 0) ctx.drawImage(image, sx, sy, sw, sh, sx - cam.x, sy - cam.y, sw, sh);
 }
 
+/** A slow line of lighter water sliding downstream, so the river is never quite still. */
+function current(ctx, x, y, t, sub) {
+  const h = hash2(x, y, 16);
+  if (h > 0.7) return;
+  const off = snap((h * 97 + t * (2.5 + hash2(x, y, 17) * 2)) % T, sub), py = y * T + 5 + Math.floor(hash2(x, y, 18) * 8);
+  const first = Math.min(5, T - off);
+  ctx.fillStyle = 'rgba(150,206,230,0.4)';
+  ctx.fillRect(x * T + off, py, first, 1);
+  if (first < 5) ctx.fillRect(x * T, py, 5 - first, 1);
+}
+
+/** In a gust, blades of grass catch the light in thin bands that run with the wind. */
+function ripple(ctx, scene, x0, x1, y0, y1, t) {
+  const { map, blades } = scene;
+  ctx.fillStyle = 'rgba(196,238,150,0.55)';
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      const i = (y * map.w + x) * 3;
+      if (blades[i] < 0) continue;
+      const g = gust(x * T + 8, y * T + 8, t);
+      if (g < 0.25) continue;
+      const edge = 1.15 - 0.55 * g;
+      for (let k = 0; k < 3 && blades[i + k] >= 0; k++) {
+        const bx = x * T + (blades[i + k] % T), by = y * T + Math.floor(blades[i + k] / T);
+        if (Math.sin((bx * WIND.x + by * WIND.y - t * 40) * 0.16 + k * 1.9) > edge) ctx.fillRect(bx, by, 1, 1);
+      }
+    }
+  }
+}
+
+/** A bush's lit leaves shift a pixel when the wind gets into it. */
+function shimmer(ctx, x, y, t) {
+  const g = gust(x * T + 8, y * T + 8, t);
+  if (g < 0.2) return;
+  const beat = Math.sin(t * 5.5 + hash2(x, y, 24) * 6.3);
+  ctx.fillStyle = 'rgba(134,206,120,0.85)';
+  if (beat > 0.1) ctx.fillRect(x * T + 6, y * T + 5, 1, 1);
+  if (beat < 0.4) ctx.fillRect(x * T + 11, y * T + 4, 1, 1);
+}
+
+/**
+ * Draws a tree leaning with the wind. The foot stays where it is rooted and
+ * each band above it slides a little further over, in steps as fine as the
+ * screen can show. A fir (`whip`) keeps a stiff trunk and gives at the tip.
+ */
+function swayed(ctx, sprite, x, y, lean, foot, whip, sub) {
+  if (!lean) {
+    ctx.drawImage(sprite, x, y);
+    return;
+  }
+  const w = sprite.width, crown = sprite.height - foot, bands = Math.ceil(crown / 6);
+  // Bands that end up pushed the same distance go down as one piece.
+  let low = sprite.height, shift = 0;
+  for (let i = 0; i <= bands; i++) {
+    const top = Math.max(0, crown - i * 6), k = (i + 1) / bands;
+    const next = i < bands ? snap(lean * (whip ? k * k : k), sub) : NaN;
+    if (next === shift) continue;
+    ctx.drawImage(sprite, 0, top, w, low - top, x + shift, y + top, w, low - top);
+    low = top;
+    shift = next;
+  }
+}
+
 /**
  * Draws the visible part of the world. `things` are the movable pieces, each
  * { y, draw }, sorted with the trees, poles and everything else that stands up
  * so people can walk behind them. `minutes` is the time of day, `rain` how hard
- * it is coming down (0 to 1), and `time` what keeps the water and the weather
- * moving. A scene that has been given its air (see light.mjs) gets the shadows
+ * it is coming down (0 to 1), and `time` what keeps the water, the weather and
+ * the wind moving (0 holds everything still). `sub` is how many screen pixels
+ * one game pixel is: things that move may sit on that finer grid. A scene that has been given its air (see light.mjs) gets the shadows
  * of its clouds here, between the ground and all of that.
  */
-export function drawScene(ctx, scene, cam, vw, vh, things, { time = 0, minutes, rain = 0 } = {}) {
+export function drawScene(ctx, scene, cam, vw, vh, things, { time = 0, minutes, rain = 0, sub = 1 } = {}) {
   const { map } = scene;
   const { night } = skyAt(minutes);
   blit(ctx, scene.ground, cam, vw, vh);
@@ -1629,28 +1758,51 @@ export function drawScene(ctx, scene, cam, vw, vh, things, { time = 0, minutes, 
     blit(ctx, scene.night, cam, vw, vh);
     ctx.globalAlpha = 1;
   }
-  if (scene.air) scene.air.under(ctx, cam, vw, vh, { minutes, time, rain });
-  const lampsOn = night > 0.3;
+  if (scene.air) scene.air.under(ctx, cam, vw, vh, { minutes, time, rain, sub });
+  const lampsOn = night > 0.3, day = 1 - night;
   const x0 = Math.max(0, Math.floor(cam.x / T) - 1), x1 = Math.min(map.w - 1, Math.floor((cam.x + vw) / T) + 1);
   const y0 = Math.max(0, Math.floor(cam.y / T) - 1), y1 = Math.min(map.h - 1, Math.floor((cam.y + vh) / T) + 3);
   const all = things.slice();
   ctx.save();
+  ctx.imageSmoothingEnabled = false;
   ctx.translate(-cam.x, -cam.y);
+  if (time) ripple(ctx, scene, x0, x1, y0, y1, time);
+  // The shade of a crown lies down and to the right of its trunk (the sun is up and to the left),
+  // goes under everything that stands, slides as the tree leans and is gone by dark.
+  const shadow = (soft, x, y, lean) => {
+    if (day < 0.03) return;
+    ctx.globalAlpha = day;
+    ctx.drawImage(soft, snap(x + lean * 0.6, sub) - (soft.width >> 1), y - (soft.height >> 1));
+    ctx.globalAlpha = 1;
+  };
   for (let y = y0; y <= y1; y++) {
     const row = map.rows[y];
     for (let x = x0; x <= x1; x++) {
       if (row[x] === '~') {
-        if (at(map, x, y + 1) !== '#') glint(ctx, x, y, time);
+        if (at(map, x, y + 1) !== '#') {
+          if (time) current(ctx, x, y, time, sub);
+          glint(ctx, x, y, time);
+        }
       } else if (row[x] === 'T') {
-        const sprite = scene.trees[treeAt(x, y)];
-        const lean = Math.floor(hash2(x, y, 22) * 3) - 1;
-        all.push({ y: y * T + 15, draw: () => ctx.drawImage(sprite, x * T + 8 + lean - (sprite.width >> 1), y * T + 16 - sprite.height) });
+        const kind = treeAt(x, y), sprite = scene.trees[kind], stiff = kind < 4;
+        const bx = x * T + 8 + Math.floor(hash2(x, y, 22) * 3) - 1;
+        const lean = sway(bx, y * T, time, stiff ? 1.1 : 1.7);
+        if (scene.shaded[y * map.w + x]) shadow(scene.soft[0], bx + 6, y * T + 16, lean);
+        all.push({ y: y * T + 15, draw: () => swayed(ctx, sprite, bx - (sprite.width >> 1), y * T + 16 - sprite.height, lean, stiff ? 7 : 6, stiff, sub) });
+      } else if (row[x] === 'b' && time) {
+        shimmer(ctx, x, y, time);
       }
     }
     for (const d of scene.rows[y]) {
       if (d.x < cam.x - 24 || d.x > cam.x + vw + 24) continue;
       const sprite = lampsOn && d.lit ? d.lit : d.sprite;
-      all.push({ y: d.y, draw: () => ctx.drawImage(sprite, d.x - d.ax, d.y - d.ay) });
+      if (d.sway) {
+        const lean = sway(d.x, d.y, time, d.sway);
+        if (d.shade) shadow(scene.soft[d.sway > 1.5 ? 0 : 1], d.x + (d.sway > 1.5 ? 7 : 5), d.y + 3, lean);
+        all.push({ y: d.y, draw: () => swayed(ctx, sprite, d.x - d.ax, d.y - d.ay, lean, 6, false, sub) });
+      } else {
+        all.push({ y: d.y, draw: () => ctx.drawImage(sprite, d.x - d.ax, d.y - d.ay) });
+      }
     }
   }
   if (rain > 0) splashes(ctx, scene, cam, vw, vh, time, rain);

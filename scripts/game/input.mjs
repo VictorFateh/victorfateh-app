@@ -4,8 +4,8 @@
  * Turns keys and touches into two things the game asks for each frame: which
  * way to walk, and what was pressed since last time.
  *
- *   keyboard  WASD or arrows to walk, E / Space / Enter to act, M for the map
- *   touch     drag anywhere to walk, tap (or the round button) to act
+ *   keyboard  WASD or arrows to walk, Shift to run, E / Space / Enter to act, M for the map
+ *   touch     drag anywhere to walk, further out to run, tap (or the round button) to act
  */
 
 const WALK = {
@@ -15,15 +15,21 @@ const WALK = {
 const ACT = new Set(['KeyE', 'Space', 'Enter']);
 const REACH = 44;        // how far the thumb travels for a full push
 const TAP_MS = 260;
+const DEAD = 0.3;        // a push shorter than this, as a share of the reach, is no push at all
+const RUN_AT = 0.85;     // push the thumb this far out and walking turns into running
+const RUN_OFF = 0.72;    // and it stays running until the thumb comes back in past here
 
 export function createInput({ pad, button, onStick = () => {}, onTouch = () => {} }) {
   const held = new Set();
   let events = [];
   let stick = null;
+  let shift = false;
   let touch = false;
   let live = true;
 
   function keyDown(e) {
+    // Shift is read off every key, so one let go while the page was not looking cannot stay stuck.
+    if (live) shift = e.shiftKey;
     if (!live || e.metaKey || e.ctrlKey || e.altKey) return;
     const dir = WALK[e.code];
     if (dir) {
@@ -46,12 +52,14 @@ export function createInput({ pad, button, onStick = () => {}, onTouch = () => {
   }
 
   function keyUp(e) {
+    shift = live && e.shiftKey;
     const dir = WALK[e.code];
     if (dir) held.delete(dir);
   }
 
   function clear() {
     held.clear();
+    shift = false;
     stick = null;
     onStick(null);
   }
@@ -66,9 +74,9 @@ export function createInput({ pad, button, onStick = () => {}, onTouch = () => {
     seenTouch(e);
     if (!live || e.pointerType === 'mouse' || stick) return;
     const box = pad.getBoundingClientRect();
-    stick = { id: e.pointerId, ox: e.clientX, oy: e.clientY, x: 0, y: 0, at: performance.now(), far: 0 };
+    stick = { id: e.pointerId, ox: e.clientX, oy: e.clientY, x: 0, y: 0, at: performance.now(), far: 0, run: false };
     try { pad.setPointerCapture(e.pointerId); } catch (err) {}
-    onStick({ x: e.clientX - box.left, y: e.clientY - box.top, dx: 0, dy: 0 });
+    onStick({ x: e.clientX - box.left, y: e.clientY - box.top, dx: 0, dy: 0, run: false });
     e.preventDefault();
   }
 
@@ -81,7 +89,8 @@ export function createInput({ pad, button, onStick = () => {}, onTouch = () => {
     if (length > REACH) { dx *= REACH / length; dy *= REACH / length; }
     stick.x = dx / REACH;
     stick.y = dy / REACH;
-    onStick({ x: stick.ox - box.left, y: stick.oy - box.top, dx, dy });
+    stick.run = Math.min(length, REACH) / REACH > (stick.run ? RUN_OFF : RUN_AT);
+    onStick({ x: stick.ox - box.left, y: stick.oy - box.top, dx, dy, run: stick.run });
   }
 
   function padUp(e) {
@@ -106,18 +115,24 @@ export function createInput({ pad, button, onStick = () => {}, onTouch = () => {
   pad.addEventListener('pointercancel', padUp);
   button.addEventListener('pointerdown', buttonDown);
 
+  const keyX = () => (held.has('right') ? 1 : 0) - (held.has('left') ? 1 : 0);
+  const keyY = () => (held.has('down') ? 1 : 0) - (held.has('up') ? 1 : 0);
+
   return {
-    /** Which way to walk, as a direction of length 1 (or nothing). */
+    /** Which way to walk, as a direction of length 1 (or nothing). How hard the push is does not change it. */
     axis() {
-      let x = (held.has('right') ? 1 : 0) - (held.has('left') ? 1 : 0);
-      let y = (held.has('down') ? 1 : 0) - (held.has('up') ? 1 : 0);
-      if (!x && !y && stick && Math.hypot(stick.x, stick.y) > 0.3) {
+      let x = keyX(), y = keyY();
+      if (!x && !y && stick && Math.hypot(stick.x, stick.y) > DEAD) {
         // Snap the thumb to eight directions, so walking along a street is easy.
         const angle = Math.round(Math.atan2(stick.y, stick.x) / (Math.PI / 4)) * (Math.PI / 4);
         return { x: Math.round(Math.cos(angle) * 1000) / 1000, y: Math.round(Math.sin(angle) * 1000) / 1000 };
       }
       if (x && y) { x *= Math.SQRT1_2; y *= Math.SQRT1_2; }
       return { x, y };
+    },
+    /** Whether that walk is a run: Shift held with the keys, or the thumb pushed nearly all the way out. */
+    run() {
+      return keyX() || keyY() ? shift : !!stick && stick.run;
     },
     /** Everything pressed since the last call: 'action', 'map', 'up', 'down', or a number key. */
     take() {

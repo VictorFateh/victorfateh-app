@@ -4,7 +4,8 @@
  * Weather and light. The town is painted in daylight, and this file says what
  * the hour does to it. For most of the day that is very little: a faint wash
  * of colour (cool early, warm late in the afternoon), the shadows of clouds
- * sliding over the ground, and a shower when the weather calls for one.
+ * sliding over the ground, leaves and petals carried off the trees by the
+ * wind, a few birds going over, and a shower when the weather calls for one.
  *
  * As evening comes on, the picture is multiplied by a light map (blue where
  * nothing shines, clear under a lamp or beside a lit window), then the glow of
@@ -17,6 +18,7 @@
 
 import { hash2 } from './world.mjs';
 import { rgb, sheet, posterize, bayer, radial } from './pixels.mjs';
+import { WIND, gust, snap } from './wind.mjs';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const ease = t => t * t * (3 - 2 * t);
@@ -95,6 +97,10 @@ function patchSheet(size, [r, g, b], seed, cut) {
   return canvas;
 }
 
+const LEAVES = ['#8cc66d', '#5f913b', '#c9d86a', '#74b95a'];
+const PETALS = ['#f8cfdc', '#eaaac1', '#ffffff', '#d688a7'];
+const GROVE = 96;
+
 /**
  * Makes the air for one town. `scene` is what paintGround returned.
  */
@@ -144,6 +150,15 @@ export function createAir(scene) {
   const tailGlow = lightSprite(12, 12, g => radial(g, 6, 6, 6, '#ff3b30', 0.75), 5);
   const headGlow = lightSprite(12, 12, g => radial(g, 6, 6, 6, '#fff4d8', 0.7), 5);
   const scratch = new Map(), shades = new Map();
+
+  // Leafy crowns, sorted into squares of the map so that only the ones near the camera are looked at.
+  const groves = new Map();
+  (scene.canopies || []).forEach((c, n) => {
+    const key = Math.floor(c.x / GROVE) + Math.floor(c.y / GROVE) * 4096;
+    if (!groves.has(key)) groves.set(key, []);
+    groves.get(key).push({ ...c, n });
+  });
+  const loose = [];
 
   function pad(w, h) {
     const key = `${w}x${h}`;
@@ -201,13 +216,98 @@ export function createAir(scene) {
   }
 
   /** Lays a tiled sheet over the ground, sliding with the wind. `zoom` draws it larger and blockier. */
-  function drift(ctx, image, cam, w, h, t, layers, zoom = 1) {
+  function drift(ctx, image, cam, w, h, t, layers, zoom = 1, sub = 1) {
     const size = image.width * zoom;
     for (const [speedX, speedY, lag, strength] of layers) {
       if (strength <= 0.004) continue;
       const ox = mod(cam.x * lag - t * speedX, size), oy = mod(cam.y * lag - t * speedY + (lag < 1 ? 70 : 0), size);
       ctx.globalAlpha = strength;
-      for (let y = -oy; y < h; y += size) for (let x = -ox; x < w; x += size) ctx.drawImage(image, Math.round(x), Math.round(y), size, size);
+      for (let y = -oy; y < h; y += size) for (let x = -ox; x < w; x += size) ctx.drawImage(image, snap(x, sub), snap(y, sub), size, size);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  /**
+   * Leaves and petals torn off the trees. Each crown has a couple of slots,
+   * and each slot lets one go on its own beat if the wind was up at that
+   * moment. Where it is now follows from the time alone: it starts at the
+   * height of the crown, travels with the wind, tumbles and sinks to the
+   * ground, with a fleck of shadow underneath that it comes down to meet.
+   */
+  function flecks(ctx, cam, w, h, t, sub, day) {
+    const gx0 = Math.floor((cam.x - 130) / GROVE), gx1 = Math.floor((cam.x + w + 16) / GROVE);
+    const gy0 = Math.floor((cam.y - 70) / GROVE), gy1 = Math.floor((cam.y + h + 50) / GROVE);
+    loose.length = 0;
+    for (let gy = gy0; gy <= gy1; gy++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const grove = groves.get(gx + gy * 4096);
+        if (!grove) continue;
+        for (const c of grove) {
+          for (let s = c.pink ? 3 : 2; s--;) {
+            const period = 5 + hash2(c.n, s, 31) * 4;
+            const beat = t / period + hash2(c.n, s, 32);
+            const n = Math.floor(beat), age = (beat - n) * period;
+            const life = 3 + hash2(c.n + n, s, 33) * 1.5;
+            if (age > life) continue;
+            const blow = gust(c.x, c.y, t - age);
+            if (blow < 0.1 + hash2(n, c.n + s, 34) * 0.5) continue;
+            const k = age / life, speed = (16 + 26 * blow) * (0.7 + 0.6 * hash2(n, c.n, 35));
+            const wobble = Math.sin(age * (3 + 2 * hash2(c.n, n, 36)) + c.n) * 3;
+            const x = c.x + (hash2(c.n, n + s, 37) - 0.5) * 14 + WIND.x * speed * age - WIND.y * wobble - cam.x;
+            const y = c.y + (hash2(n + s, c.n, 38) - 0.5) * 8 + WIND.y * speed * age + WIND.x * wobble - cam.y;
+            const up = c.h * (0.7 + 0.5 * hash2(n, s, 39)) * Math.pow(1 - k, 1.3);
+            if (x < -3 || x > w + 3 || y < -3 || y - up > h + 3) continue;
+            const fade = Math.min(1, k * 12, (1 - k) * 4);
+            loose.push(snap(x, sub), snap(y, sub), snap(up, sub), fade, (Math.floor(age * 7) + c.n + s) & 3, c.pink ? 1 : 0);
+          }
+        }
+      }
+    }
+    if (!loose.length) return;
+    ctx.fillStyle = 'rgb(14,22,40)';
+    for (let i = 0; i < loose.length; i += 6) {
+      ctx.globalAlpha = loose[i + 3] * 0.3 * day;
+      ctx.fillRect(snap(loose[i] + loose[i + 2] * 0.4, sub), loose[i + 1], 1, 1);
+    }
+    for (let i = 0; i < loose.length; i += 6) {
+      const turn = loose[i + 4];
+      ctx.globalAlpha = loose[i + 3];
+      ctx.fillStyle = (loose[i + 5] ? PETALS : LEAVES)[turn];
+      ctx.fillRect(loose[i], loose[i + 1] - loose[i + 2], turn === 0 ? 2 : 1, turn === 2 ? 2 : 1);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  /**
+   * A few birds crossing high over the town now and then. Each stretch of the
+   * map has its own flight path, and the shadows run along the ground a long
+   * way down and to the right of the birds, which is what says how high they are.
+   */
+  function birds(ctx, cam, w, h, t, sub, day) {
+    if (day < 0.4) return;
+    const lanes = Math.max(1, Math.round(H / 420)), span = W + 260, period = span / 52;
+    for (let lane = 0; lane < lanes; lane++) {
+      const beat = t / period + hash2(lane, 5, 41), n = Math.floor(beat), u = beat - n;
+      if (hash2(lane, n, 42) < 0.35) continue;         // some passes, nobody comes
+      const fx = u * span - 130 - cam.x;
+      const fy = (lane + hash2(lane, n, 43)) * (H / lanes) + Math.sin(u * 9 + lane) * 14 - u * span * 0.12 + span * 0.06 - cam.y;
+      if (fx < -60 || fx > w + 60 || fy < -70 || fy > h + 80) continue;
+      const count = 3 + Math.floor(hash2(lane, n, 44) * 3);
+      for (let pass = 0; pass < 2; pass++) {
+        // The shadows first, then the birds themselves, 34 pixels up.
+        ctx.fillStyle = pass ? '#23252e' : 'rgb(14,22,40)';
+        ctx.globalAlpha = (pass ? 0.9 : 0.2) * day;
+        for (let i = 0; i < count; i++) {
+          const back = (i + 1) >> 1, side = i & 1 ? 1 : -1;
+          const x = snap(fx - back * 7 - hash2(i, n, 45) * 3 + (pass ? -14 : 0), sub);
+          const y = snap(fy + side * back * 5 + Math.sin(t * 1.3 + i) * 1.5 + (pass ? -34 : 0), sub);
+          const flap = Math.floor(t * 5 + i * 1.7 + lane) & 3;
+          const wing = flap === 0 ? -1 : flap === 2 ? 1 : 0;
+          ctx.fillRect(x, y, 2, 1);
+          ctx.fillRect(x - 1, y + wing, 1, 1);
+          ctx.fillRect(x + 2, y + wing, 1, 1);
+        }
+      }
     }
     ctx.globalAlpha = 1;
   }
@@ -233,15 +333,15 @@ export function createAir(scene) {
      * It goes down before anything that stands up is drawn, so that people
      * and trees stay sharp in front of it.
      */
-    under(ctx, cam, w, h, { minutes, time = 0, rain = 0 } = {}) {
+    under(ctx, cam, w, h, { minutes, time = 0, rain = 0, sub = 1 } = {}) {
       const { night } = skyAt(minutes);
       const day = 1 - night;
       ctx.save();
       outdoors(ctx, cam, w, h);
       ctx.imageSmoothingEnabled = false;
       // Clouds thicken when it rains and thin out to nothing in the dark.
-      drift(ctx, cloud, cam, w, h, time, [[7, 1.6, 1, (0.13 + 0.1 * rain) * day]], 2);
-      drift(ctx, mist, cam, w, h, time, [[5, 1.2, 1, 0.2 * night], [-3, 0.7, 0.85, 0.13 * night]]);
+      drift(ctx, cloud, cam, w, h, time, [[7, 1.6, 1, (0.13 + 0.1 * rain) * day]], 2, sub);
+      drift(ctx, mist, cam, w, h, time, [[5, 1.2, 1, 0.2 * night], [-3, 0.7, 0.85, 0.13 * night]], 1, sub);
       ctx.restore();
     },
 
@@ -249,14 +349,20 @@ export function createAir(scene) {
      * Lights a finished frame for a time of day. `minutes` is the clock, `rain`
      * how hard it is coming down (0 to 1), and `lights` the ones that come and
      * go: { kind: 'car', x, y, dir }, { kind: 'self', x, y } and { kind: 'pane', x, y, w, h }.
+     * `sub` is how many screen pixels one game pixel is, for whatever drifts.
+     * With `calm`, or a clock stopped at 0, nothing is blowing about.
      */
-    apply(ctx, cam, w, h, { minutes, time = 0, lights: moving = [], rain = 0, calm = false } = {}) {
+    apply(ctx, cam, w, h, { minutes, time = 0, lights: moving = [], rain = 0, calm = false, sub = 1 } = {}) {
       const { tint, night } = skyAt(minutes);
       const dark = night > 0.01;
 
       ctx.save();
       outdoors(ctx, cam, w, h);
       if (night > 0.2) smoke(ctx, cam, w, h, time, night);
+      if (!calm && time) {
+        flecks(ctx, cam, w, h, time, sub, 1 - night);
+        birds(ctx, cam, w, h, time, sub, 1 - night);
+      }
       if (rain > 0) rainfall(ctx, cam, w, h, time, 0.75 * rain);
       ctx.restore();
 

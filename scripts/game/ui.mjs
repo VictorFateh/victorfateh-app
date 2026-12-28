@@ -16,6 +16,7 @@ const ICONS = {
   map: '<path d="m9 4-6 2.5v13.5l6-2.5 6 2.5 6-2.5V4l-6 2.5L9 4Z"/><path d="M9 4v13.5M15 6.5V20"/>',
   full: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
   small: '<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/>',
+  leave: '<path d="M6 6l12 12M18 6 6 18"/>',
 };
 
 const icon = (name, size = 16) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" `
@@ -151,36 +152,79 @@ export function createUI(root, on) {
   let lines = 0;             // lines read so far; the first few say which key moves on
 
   // Filling the screen: the real thing where the browser has it, the whole window where it does not.
+  // A phone has no room for the page around the game, so there the game always fills the window
+  // while it is showing, and the size button becomes the way out of the game.
   const box = root.parentElement || root;
+  const phone = typeof matchMedia === 'function'
+    ? matchMedia('(pointer: coarse), (max-width: 820px), (max-height: 500px)')
+    : null;
+  const phoneNow = () => !!phone && phone.matches && !box.hidden;
+  const LABELS = { leave: 'Leave game', small: 'Leave full screen', full: 'Full screen' };
+  let forced = false;        // filling the window because this is a phone
+  let leftAt = -1e4;         // when the way out was last pressed, so a double tap leaves once
+
   const isFull = () => document.fullscreenElement === box || box.classList.contains('is-full');
   function syncFull() {
+    const want = phoneNow();
+    if (want !== forced) {
+      forced = want;
+      box.classList.toggle('is-full', want);
+      stage.classList.toggle('is-phone', want);
+      fullButton.classList.toggle('game-leave', want);
+      // The way out has to show over the cards and the map too, so it leaves the row of buttons.
+      if (want) stage.append(fullButton);
+      else buttons.insertBefore(fullButton, soundButton);
+    }
     // The page is told too, so nothing around the game holds it inside the column.
     document.documentElement.classList.toggle('game-is-full', box.classList.contains('is-full'));
-    fullButton.innerHTML = icon(isFull() ? 'small' : 'full');
-    fullButton.setAttribute('aria-label', isFull() ? 'Leave full screen' : 'Full screen');
+    const name = forced ? 'leave' : isFull() ? 'small' : 'full';
+    if (fullButton.dataset.icon === name) return;
+    fullButton.dataset.icon = name;
+    fullButton.innerHTML = icon(name);
+    fullButton.setAttribute('aria-label', LABELS[name]);
   }
   function full() {
     if (document.fullscreenElement) document.exitFullscreen();
+    else if (forced) {
+      // The window is filled already. A key can still ask for the real thing where there is one.
+      if (box.requestFullscreen) box.requestFullscreen().catch(() => {});
+    }
     else if (box.classList.contains('is-full')) box.classList.remove('is-full');
     else if (box.requestFullscreen) box.requestFullscreen().catch(() => { box.classList.add('is-full'); syncFull(); });
     else box.classList.add('is-full');
     syncFull();
   }
-  /** Back to the page's own frame. Says whether there was anything to leave. */
+  /**
+   * Back to the page's own frame. Says whether there was anything to leave.
+   * A phone keeps the window filled for as long as the game shows, and lets go once the page hides it.
+   */
   function leaveFull() {
-    if (!isFull()) return false;
-    if (document.fullscreenElement) document.exitFullscreen();
-    box.classList.remove('is-full');
+    const real = !!document.fullscreenElement, was = isFull();
+    if (real) document.exitFullscreen();
+    if (!phoneNow()) box.classList.remove('is-full');
     syncFull();
-    return true;
+    return forced ? real : was;
+  }
+  /** The way out on a phone: back to the page the game was opened from. */
+  function leaveGame() {
+    if (performance.now() - leftAt < 1000) return;
+    leftAt = performance.now();
+    if (on.exit) on.exit();
+    else if (location.hash === '#game' && history.state && history.state.up) history.back();
+    else location.hash = '';
   }
   document.addEventListener('fullscreenchange', syncFull);
+  // A phone turns, a window narrows, and the page shows and hides the game: look again each time.
+  window.addEventListener('resize', syncFull);
+  window.addEventListener('orientationchange', syncFull);
+  if (phone && phone.addEventListener) phone.addEventListener('change', syncFull);
+  new MutationObserver(syncFull).observe(box, { attributes: true, attributeFilter: ['hidden'] });
 
   const now = () => performance.now();
   const blurAfter = fn => e => { e.currentTarget.blur(); fn(e); };
 
   mapButton.addEventListener('click', blurAfter(() => on.map()));
-  fullButton.addEventListener('click', blurAfter(full));
+  fullButton.addEventListener('click', blurAfter(() => (forced ? leaveGame() : full())));
   soundButton.addEventListener('click', blurAfter(() => on.sound()));
   resumeButton.addEventListener('click', blurAfter(() => on.map()));
   restartButton.addEventListener('click', blurAfter(() => {
@@ -404,6 +448,8 @@ export function createUI(root, on) {
     help.textContent = value
       ? 'Drag anywhere to walk. Tap to talk.'
       : 'WASD or arrows to walk. E to talk. M for this map. F for full screen.';
+    // The engine calls this as the game opens, which is a good moment to fill a phone's window.
+    syncFull();
   }
 
   function reset() {
@@ -425,7 +471,7 @@ export function createUI(root, on) {
   setTouch(false);
 
   return {
-    stage, canvas, pad, act, mapCanvas, full, leaveFull, tip, arrive,
+    stage, canvas, pad, act, mapCanvas, full, leaveFull, syncFull, tip, arrive,
     get touch() { return touch; },
     say, choose, card, press, move, leave, quiet,
     pick: index => pickAt(index),
@@ -496,6 +542,18 @@ export function createUI(root, on) {
       restartButton.textContent = 'Start over';
       mapEl.hidden = false;
       syncFull();
+      // On a small map two names can land on each other. The places to go always show;
+      // a district's name gives way to them, and to a district named before it.
+      const names = [...mapFrame.querySelectorAll('.game-label')];
+      const isKey = node => node.classList.contains('is-key');
+      const kept = names.filter(isKey).map(node => node.getBoundingClientRect());
+      for (const node of names.filter(n => !isKey(n))) {
+        node.style.visibility = '';
+        const a = node.getBoundingClientRect();
+        const clash = kept.some(b => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom);
+        if (clash) node.style.visibility = 'hidden';
+        else kept.push(a);
+      }
     },
     closeMap() { mapEl.hidden = true; },
 

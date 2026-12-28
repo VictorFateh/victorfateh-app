@@ -21,7 +21,7 @@
  * faces.mjs adds a few more that only a close-up can show.
  */
 
-import { dot, shade, mix, stamp, outline, sheet, drawText, textWidth } from './pixels.mjs';
+import { dot, shade, mix, stamp, outline, sheet, disc, drawText, textWidth } from './pixels.mjs';
 
 // ── People ───────────────────────────────────────────────────────────────────
 
@@ -242,72 +242,158 @@ function pattern(g, L, x, y, w, h, shirt) {
 // What only makes sense from the front.
 const FRONT_ONLY = new Set(['collar', 'open', 'apron', 'hoodie', 'floral', 'knit', 'jersey', 'wrap']);
 
-/** Paints one figure onto a small sheet of its own. (cx, fy) is where the feet meet the ground. */
-function paintPerson(g, L, cx, fy, dir, step) {
+/**
+ * Paints one figure onto a small sheet of its own. (cx, fy) is where the feet meet the ground.
+ * `step` is 0 standing or 1 to 4 through a stride, `run` picks the running poses, and `breath`
+ * lifts the chest of somebody standing still.
+ */
+function paintPerson(g, L, cx, fy, dir, step, run = false, breath = 0) {
   const skin = L.skin || '#e2b48c', shirt = L.shirt || '#5b6ee1', pants = L.pants || '#3a3f55';
   const hair = L.hair || '#3a2a1c', shoe = L.shoes || '#1f2029';
-  const tall = L.height || 1, legH = legsOf(tall), torsoH = torsoOf(tall);
+  const tall = L.height || 1, legH = legsOf(tall), torsoH = torsoOf(tall) + breath;
   const heavy = L.build === 'heavy', slim = L.build === 'slim';
   const side = dir === 'left' || dir === 'right', flip = dir === 'left', f = flip ? -1 : 1;
-  const bob = step ? 1 : 0;
-  const hipY = fy - legH - bob, ty = hipY - torsoH;
+
+  // The stride. Steps 1 and 3 are a foot landing, 2 and 4 the legs passing. `lead` is 1 when the
+  // right foot is the one in front and -1 when the left is. A walk rises a pixel as the legs pass;
+  // a run leaves the ground there instead, and leans the top half into it.
+  const landing = step === 1 || step === 3, passing = step === 2 || step === 4;
+  const lead = step === 1 ? 1 : step === 3 ? -1 : 0;
+  const air = run && passing ? 2 : 0, rise = !run && passing ? 1 : 0;
+  const gy = fy - air;
+  const hipY = gy - legH - rise, ty = hipY - torsoH;
+  const ux = cx + (run && side && step ? f : 0);            // the middle of the top half
   const bw = heavy ? 8 : 6, arm = slim ? 1 : 2;
   const skinDark = shade(skin, 0.84), sleeve = shade(shirt, 0.86);
   const bareFrom = L.sleeves === 'short' ? 2 : torsoH;      // rows of sleeve before the arm is bare
   const armH = torsoH - 1;
-  const swing = step === 1 ? 1 : step === 2 ? -1 : 0;
-
-  // Legs.
   const legW = heavy ? 3 : 2;
-  const leg = (x, lifted, color) => {
-    const bottom = fy - (lifted ? 1 : 0);
-    dot(g, color, x, hipY, legW, Math.max(1, bottom - hipY - 1));
-    dot(g, shoe, x, bottom - 1, legW, 1);
-    if (side) dot(g, shoe, flip ? x - 1 : x + legW, bottom - 1, 1, 1);
-  };
-  if (side) {
-    leg(cx - 1 - swing * f, step === 2, shade(pants, 0.78));
-    leg(cx - 1 + swing * f, step === 1, pants);
-  } else {
-    leg(cx - (heavy ? 4 : 3), step === 1, pants);
-    leg(cx + 1, step === 2, pants);
-    dot(g, shade(pants, 0.78), cx + legW, hipY, 1, Math.max(1, fy - hipY - 2));
-  }
+  let heldX, heldY;                                         // where the hand that carries things ends up
 
-  // Body and arms.
   if (side) {
-    const w = heavy ? 7 : 5, x = cx - (heavy ? 3 : 2) - (flip && heavy ? 1 : 0);
+    // Measured forwards from where a part hangs at rest, so the same numbers face either way.
+    const along = (base, rest, o, w) => (flip ? base + rest - o - w : base + o);
+
+    // One leg, a row at a time: `reach` is how far forward the foot is, `knee` how far the knee
+    // pokes out on the way down, `up` how far the shoe is off the ground.
+    const leg = (color, reach, knee = 0, up = 0, foot = '') => {
+      const bottom = gy - up, n = Math.max(1, bottom - hipY - 1);
+      let last = 0;
+      for (let j = 0; j < n; j++) {
+        const t = n > 1 ? j / (n - 1) : 1;
+        const o = Math.round(reach * t + knee * 4 * t * (1 - t));
+        const lo = Math.min(o, last + 1), w = Math.max(o, last - 1) - lo + legW;   // no gaps between rows
+        dot(g, color, along(cx - 1, legW, lo, w), hipY + j, w, 1);
+        last = o;
+      }
+      const sy = bottom - 1;
+      if (foot === 'heel') {                                // up on the toe, the heel off the ground
+        dot(g, shoe, along(cx - 1, legW, reach, 1), sy - 1, 1, 1);
+        dot(g, shoe, along(cx - 1, legW, reach + 1, legW - 1), sy, legW - 1, 1);
+      } else {
+        dot(g, shoe, along(cx - 1, legW, reach, legW + 1), sy, legW + 1, 1);
+        if (foot === 'kick') dot(g, shoe, along(cx - 1, legW, reach - 1, 1), sy - 1, 1, 1);
+      }
+    };
+    // The leg going forward and the leg left behind, then which of the two is nearest.
+    let fore = [0], aft = [0];
+    if (landing) {
+      fore = [1];
+      aft = run ? [-2, 0, 2, 'kick'] : [-2, 0, 0, 'heel'];
+    } else if (passing) {
+      fore = run ? [2, 1, 1] : [-1, 1.5, 1];
+      aft = run ? [-2, 0, 0, 'heel'] : [0];
+    }
+    const nearFore = step === 1 || step === 4;
+    leg(shade(pants, 0.78), ...(nearFore ? aft : fore));
+    leg(pants, ...(nearFore ? fore : aft));
+
+    // An arm is rows of [forward, down, width] from the shoulder, the hand last. `swing` is 1 with
+    // the arm forward, -1 back. Walking it hangs straight; running bends it at the elbow.
+    const ax = ux - 1, elbow = Math.floor(armH / 2);
+    const armAt = (swing, far = 2) => {
+      const rows = [];
+      if (!run || !step) {
+        const s = swing * far;
+        for (let j = 0; j < armH - 1; j++) rows.push([Math.round(s * j / (armH - 1)), j, 2]);
+        rows.push([s, armH - 1, 2]);
+      } else if (swing > 0) {
+        for (let j = 0; j < elbow; j++) rows.push([0, j, 2]);
+        rows.push([1, elbow, 4], [4, elbow - 1, 2]);
+      } else if (swing < 0) {
+        for (let j = 0; j <= elbow; j++) rows.push([-Math.round(2 * j / elbow), j, 2]);
+        rows.push([-1, elbow + 1, 2]);
+      } else {
+        for (let j = 0; j <= elbow; j++) rows.push([0, j, 2]);
+        rows.push([1, elbow + 1, 2]);
+      }
+      return rows;
+    };
+    const drawArm = (rows, cloth, flesh) => rows.forEach(([o, j, w], i) => {
+      dot(g, i === rows.length - 1 || j >= bareFrom ? flesh : cloth, along(ax, 2, o, w), ty + 1 + j, w, 1);
+    });
+    // The far arm first, so the body hides all of it but what swings clear.
+    if (step) drawArm(armAt(lead), shade(shirt, 0.7), skinDark);
+
+    const w = heavy ? 7 : 5, hx0 = cx - (heavy ? 3 : 2) - (flip && heavy ? 1 : 0), x = hx0 + ux - cx;
     dot(g, shirt, x, ty, w, torsoH);
     if (heavy) dot(g, shirt, flip ? x - 1 : x + w, ty + 2, 1, torsoH - 3);
     dot(g, shade(shirt, 0.76), x, ty + torsoH - 1, w, 1);
     if (!FRONT_ONLY.has(L.pattern)) pattern(g, L, x, ty, w, torsoH, shirt);
-    if (L.skirt) dot(g, shirt, x, hipY, w, Math.max(1, legH - 2));
-    const ax = cx - 1;
-    for (let j = 0; j < armH; j++) dot(g, j < bareFrom ? sleeve : skin, ax + (j > 2 ? swing * f : 0), ty + 1 + j, 2, 1);
-    dot(g, skin, ax + swing * f, ty + armH, 2, 1);
+    if (L.skirt) {
+      const h = Math.max(1, legH - 2);
+      dot(g, shirt, hx0, hipY, w, h);
+      if (landing || air) dot(g, shirt, hx0 - 1, hipY + h - 1, w + 2, 1);   // the hem swings out
+    }
+    // A hand with something in it swings less, and stays put on a run.
+    const near = L.hold ? armAt(run ? 0 : -lead, 1) : armAt(-lead), hand = near[near.length - 1];
+    drawArm(near, sleeve, skin);
+    heldX = along(ax, 2, 3 + hand[0], 1);
+    heldY = ty + 1 + hand[1];
   } else {
+    // From the front the leg left behind is drawn short, then swings through a pixel off the ground.
+    const most = run ? 3 : 2, some = run ? 2 : 1;
+    const leg = (x, lift) => {
+      const bottom = gy - Math.min(lift, legH + rise - 1);
+      dot(g, pants, x, hipY, legW, Math.max(1, bottom - hipY - 1));
+      dot(g, shoe, x, bottom - 1, legW, 1);
+      return bottom;
+    };
+    leg(cx - (heavy ? 4 : 3), step === 3 ? most : step === 4 ? some : 0);
+    const inner = leg(cx + 1, step === 1 ? most : step === 2 ? some : 0) - hipY - 2;
+    if (inner > 0) dot(g, shade(pants, 0.78), cx + legW, hipY, 1, inner);
+
     const tx = cx - bw / 2;
     dot(g, shirt, tx, ty, bw, torsoH);
     if (heavy) dot(g, shirt, tx - 1, ty + 2, bw + 2, torsoH - 3);
     dot(g, shade(shirt, 0.82), tx + bw - 1, ty + 1, 1, torsoH - 1);
     dot(g, shade(shirt, 0.76), tx, ty + torsoH - 1, bw, 1);
     if (dir === 'down' || !FRONT_ONLY.has(L.pattern)) pattern(g, L, tx, ty, bw, torsoH, shirt);
-    if (L.skirt) dot(g, shirt, tx - 1, hipY, bw + 2, Math.max(1, legH - 2));
-    const out = heavy ? 1 : 0;
-    [[tx - arm - out, step === 1, true], [tx + bw + out, step === 2, false]].forEach(([ax, forward, left]) => {
-      const drop = forward ? 1 : 0;
-      for (let j = 0; j < armH; j++) {
+    // The hips slide a pixel over the leg carrying the weight.
+    if (lead) dot(g, shade(shirt, 0.76), lead > 0 ? tx - 1 : tx + bw, ty + torsoH - 1, 1, 1);
+    if (L.skirt) dot(g, shirt, tx - 1 - lead, hipY, bw + 2, Math.max(1, legH - 2));
+    // Arms swing against the legs: one hangs a little longer as the other draws up. Running bends
+    // both and tucks the fists in front of the body, and the hand carrying something stays level.
+    const out = heavy ? 1 : 0, carrying = L.hold && dir !== 'up';
+    [[tx - arm - out, -lead, true], [tx + bw + out, lead, false]].forEach(([ax, swing, left]) => {
+      const reach = !step ? 0 : !run ? swing : carrying && !left ? -2 : swing - 2;
+      const len = Math.max(2, armH + reach), tuck = run && reach < -1 ? (left ? 1 : -1) : 0;
+      for (let j = 0; j < len; j++) {
         const bare = j >= bareFrom;
-        dot(g, bare ? (left ? skin : skinDark) : (left ? sleeve : shade(shirt, 0.74)), ax, ty + 1 + j + drop, arm, 1);
-        if (bare && L.inked && left === (dir === 'down') && j % 2 === 0) dot(g, '#3a4658', ax, ty + 1 + j + drop, arm, 1);
-        if (bare && L.watch && left !== (dir === 'down') && j === armH - 1) dot(g, '#22232b', ax, ty + 1 + j + drop, arm, 1);
+        dot(g, bare ? (left ? skin : skinDark) : (left ? sleeve : shade(shirt, 0.74)), ax, ty + 1 + j, arm, 1);
+        if (bare && L.inked && left === (dir === 'down') && j % 2 === 0) dot(g, '#3a4658', ax, ty + 1 + j, arm, 1);
+        if (bare && L.watch && left !== (dir === 'down') && j === len - 1) dot(g, '#22232b', ax, ty + 1 + j, arm, 1);
       }
-      dot(g, left ? skin : skinDark, ax, ty + armH + drop, arm, 1);
+      dot(g, left ? skin : skinDark, ax + tuck, ty + len, arm, 1);
+      if (!left) {
+        heldX = ax + tuck + arm - 1;
+        heldY = ty + len;
+      }
     });
   }
 
   // Head.
-  const hx = cx - 5, hy = ty - 8;
+  const hx = ux - 5, hy = ty - 8;
   stamp(g, HEAD, hx, hy, { s: skin });
   if (dir !== 'up') {
     dot(g, skinDark, hx + 2, hy + 8, 6, 1);
@@ -372,10 +458,7 @@ function paintPerson(g, L, cx, fy, dir, step) {
     dot(g, '#3a3a46', hx + 1, hy - 2, 3, 1);
   }
 
-  if (L.hold && dir !== 'up') {
-    const handX = side ? (flip ? cx - 3 : cx + 2) : cx + bw / 2 + (heavy ? 1 : 0) + arm - 1;
-    drawHeld(g, L.hold, handX, ty + armH);
-  }
+  if (L.hold && dir !== 'up') drawHeld(g, L.hold, heldX, heldY);
 }
 
 const CX = 15, FY = 62, SHEET_W = 30, SHEET_H = 66;
@@ -383,38 +466,87 @@ const drawn = new WeakMap();
 const NOBODY = {};
 
 /** The finished, outlined figure for a look, a direction and a point in the stride. Each is drawn once. */
-function figure(look, dir, step) {
+function figure(look, dir, step, run = false, breath = 0) {
   const L = look || NOBODY;
   let mine = drawn.get(L);
   if (!mine) drawn.set(L, mine = new Map());
-  const key = `${dir}${step}`;
+  const key = `${dir}${step}${run ? 'r' : ''}${breath ? 'b' : ''}`;
   if (!mine.has(key)) {
     const canvas = sheet(SHEET_W, SHEET_H);
-    paintPerson(canvas.getContext('2d'), L, CX, FY, dir, step);
+    paintPerson(canvas.getContext('2d'), L, CX, FY, dir, step, run, breath);
     mine.set(key, outline(canvas));
   }
   return mine.get(key);
 }
 
+// Positions land on a grid `grid` times finer than a game pixel, so that an engine drawing at
+// screen resolution can move things a screen pixel at a time. The art inside a sprite never does.
+let grid = 1;
+const snap = v => Math.round(v * grid) / grid;
+
+/** How many steps of position there are to a game pixel: 1 (whole pixels) to 8. */
+export function setSnap(n) {
+  grid = Math.max(1, Math.min(8, Math.round(Number(n)) || 1));
+}
+
+const shadows = new Map();
+
 /**
- * One person. (x, y) is where their feet meet the ground. `step` is 0 when
- * standing, 1 or 2 mid-stride. `bust` draws head and shoulders only, for
- * someone leaning out of a window.
+ * The shade under something standing on the ground: soft at the edge, darker in the middle, and
+ * a little down and to the right, as if the sun were up on the left. `off` is how far off the
+ * ground the thing is, which shrinks and thins it.
+ */
+function shadow(ctx, cx, fy, rx, off = 0) {
+  const r = Math.max(3, rx - off), key = `${r}|${off ? 1 : 0}`;
+  if (!shadows.has(key)) {
+    const canvas = sheet(r * 2 + 2, 7), g = canvas.getContext('2d');
+    const ink = `rgba(6,8,18,${off ? 0.09 : 0.13})`;
+    disc(g, ink, r + 1, 3, r, 2.2);
+    disc(g, ink, r + 1, 3, r * 0.75, 1.5);
+    disc(g, ink, r + 1, 3, r * 0.5, 0.8);
+    shadows.set(key, canvas);
+  }
+  ctx.drawImage(shadows.get(key), cx - r, fy - 3);
+}
+
+// Breathing: the chest is up for a part of every few seconds. Each look starts somewhere else
+// in the cycle, so a crowd never breathes together.
+const BREATH = 3.2;
+const lungs = new WeakMap();
+let born = 0;
+
+function breathing(L, idle) {
+  if (!(idle >= 0)) return false;
+  let phase = lungs.get(L);
+  if (phase == null) lungs.set(L, phase = (born++ * 0.618) % 1);
+  return (idle / BREATH + phase) % 1 > 0.58;
+}
+
+/**
+ * One person. (x, y) is where their feet meet the ground. `step` is 0 when standing and 1 to 4
+ * through a stride: 1 the right foot landing, 2 the legs passing, 3 the left foot landing, 4
+ * passing again. Options:
+ *
+ *   run    true for the running poses, which leave the ground on 2 and 4
+ *   idle   seconds spent standing still; given, the figure breathes
+ *   alpha  fades the whole figure
+ *   bust   head and shoulders only, for someone leaning out of a window
  */
 export function drawPerson(ctx, look, x, y, dir = 'down', step = 0, opt = {}) {
-  const cx = Math.round(x), fy = Math.round(y);
+  const o = opt || {}, L = look || NOBODY;
+  const cx = snap(x), fy = snap(y);
+  const n = Math.floor(step) || 0, pace = n > 0 ? ((n - 1) % 4) + 1 : 0;
+  const run = !!o.run && pace > 0;
   const before = ctx.globalAlpha;
-  if (opt.alpha != null) ctx.globalAlpha = before * opt.alpha;
-  if (opt.bust) {
-    const tall = (look || NOBODY).height || 1;
+  if (o.alpha != null) ctx.globalAlpha = before * o.alpha;
+  if (o.bust) {
+    const tall = L.height || 1;
     const chest = FY - legsOf(tall) - torsoOf(tall) + 2;
     ctx.drawImage(figure(look, 'down', 0), 0, 0, SHEET_W, chest, cx - CX, fy - chest, SHEET_W, chest);
   } else {
-    ctx.fillStyle = 'rgba(6,8,18,0.3)';
-    ctx.fillRect(cx - 5, fy - 1, 10, 2);
-    ctx.fillRect(cx - 4, fy + 1, 8, 1);
-    ctx.fillRect(cx - 4, fy - 2, 8, 1);
-    ctx.drawImage(figure(look, dir, step), cx - CX, fy - FY);
+    const breath = !pace && typeof o.idle === 'number' && breathing(L, o.idle) ? 1 : 0;
+    shadow(ctx, cx, fy, L.build === 'heavy' ? 7 : 6, run && pace % 2 === 0 ? 2 : 0);
+    ctx.drawImage(figure(look, dir, pace, run, breath), cx - CX, fy - FY);
   }
   ctx.globalAlpha = before;
 }
@@ -494,10 +626,8 @@ export function drawDog(ctx, look, x, y, dir, t, mood) {
     paintDog(canvas.getContext('2d'), coat, f, hop, stride, wag, tongue, collar);
     dogs.set(key, outline(canvas));
   }
-  const cx = Math.round(x), fy = Math.round(y);
-  ctx.fillStyle = 'rgba(6,8,18,0.3)';
-  ctx.fillRect(cx - 7, fy - 1, 14, 2);
-  ctx.fillRect(cx - 6, fy + 1, 12, 1);
+  const cx = snap(x), fy = snap(y);
+  shadow(ctx, cx, fy, 7, Math.min(2, hop));
   ctx.drawImage(dogs.get(key), cx - 14, fy - 28);
 }
 
@@ -510,7 +640,7 @@ export function carColor(n) {
 /** Top-down car, 12×22, pointing along `angle` (0 = up the screen). */
 export function drawCar(ctx, x, y, angle, color, roof) {
   ctx.save();
-  ctx.translate(Math.round(x), Math.round(y));
+  ctx.translate(snap(x), snap(y));
   ctx.rotate(angle);
   dot(ctx, 'rgba(6,8,18,0.32)', -5, -9, 13, 23);
   dot(ctx, '#111118', -7, -8, 2, 5);
@@ -550,11 +680,11 @@ export function drawCar(ctx, x, y, angle, color, roof) {
 const INK = '#10101a';
 
 export function drawItem(ctx, kind, x, y, t, lit = false) {
-  const cx = Math.round(x), by = Math.round(y - 3 + Math.sin(t * 4 + x) * 1.5);
-  dot(ctx, 'rgba(6,8,18,0.3)', cx - 3, Math.round(y) - 1, 6, 2);
+  const cx = snap(x), by = snap(y - 3 + Math.sin(t * 4 + x) * 1.5);
+  dot(ctx, 'rgba(6,8,18,0.3)', cx - 3, snap(y) - 1, 6, 2);
   if (kind === 'beacon') {
     // A stone bowl of firewood that stays put: cold until somebody lights it.
-    const fy = Math.round(y);
+    const fy = snap(y);
     dot(ctx, INK, cx - 4, fy - 6, 9, 7);
     dot(ctx, '#8d8f98', cx - 3, fy - 5, 7, 5);
     dot(ctx, '#b4b6be', cx - 3, fy - 5, 7, 1);
@@ -614,7 +744,7 @@ export function drawItem(ctx, kind, x, y, t, lit = false) {
 }
 
 export function drawProp(ctx, kind, x, y) {
-  const cx = Math.round(x), fy = Math.round(y);
+  const cx = snap(x), fy = snap(y);
   if (kind === 'sign') {
     dot(ctx, 'rgba(6,8,18,0.3)', cx - 3, fy - 1, 7, 2);
     dot(ctx, INK, cx - 7, fy - 16, 14, 10);
@@ -702,21 +832,21 @@ export function drawProp(ctx, kind, x, y) {
 
 export function drawBubble(ctx, text, cx, bottom, bg = '#f4f1e8', fg = '#16161f') {
   const w = textWidth(text) + 6, h = 9;
-  const x = Math.round(cx - w / 2), y = Math.round(bottom - h - 3);
+  const x = snap(cx - w / 2), y = snap(bottom - h - 3), tip = snap(cx);
   dot(ctx, INK, x, y - 1, w, h + 2);
   dot(ctx, INK, x - 1, y, w + 2, h);
-  dot(ctx, INK, Math.round(cx) - 2, y + h, 5, 2);
-  dot(ctx, INK, Math.round(cx) - 1, y + h + 2, 3, 1);
+  dot(ctx, INK, tip - 2, y + h, 5, 2);
+  dot(ctx, INK, tip - 1, y + h + 2, 3, 1);
   dot(ctx, bg, x + 1, y, w - 2, h);
   dot(ctx, bg, x, y + 1, w, h - 2);
-  dot(ctx, bg, Math.round(cx) - 1, y + h, 3, 1);
-  dot(ctx, bg, Math.round(cx), y + h + 1, 1, 1);
+  dot(ctx, bg, tip - 1, y + h, 3, 1);
+  dot(ctx, bg, tip, y + h + 1, 1, 1);
   drawText(ctx, text, x + 3, y + 2, fg);
 }
 
 /** A small arrow that bobs above wherever you should go next. */
 export function drawMarker(ctx, x, y, t, color = '#ffd27a') {
-  const cx = Math.round(x), top = Math.round(y - 4 + Math.sin(t * 5) * 2);
+  const cx = snap(x), top = snap(y - 4 + Math.sin(t * 5) * 2);
   dot(ctx, INK, cx - 4, top - 1, 9, 3);
   dot(ctx, INK, cx - 3, top + 2, 7, 2);
   dot(ctx, INK, cx - 1, top + 4, 3, 2);

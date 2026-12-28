@@ -15,6 +15,7 @@ import { createAir, skyAt } from './light.mjs';
 import {
   drawPerson, drawDog, drawCar, carColor, drawItem, drawProp, drawBubble, drawMarker, personHeight,
 } from './sprites.mjs';
+import * as sprites from './sprites.mjs';
 import { paintPortrait } from './faces.mjs';
 import { drawText, dot } from './pixels.mjs';
 import { createAudio } from './audio.mjs';
@@ -24,6 +25,14 @@ import { createUI } from './ui.mjs';
 const SAVE_KEY = 'squad:game';
 const TICK = 1 / 60;
 const WALK = 84;      // pixels a second
+const RUN = 138;
+const QUICK = (WALK + RUN) / 2;   // anyone going faster than this is running
+const START = 0.024;  // how soon feet get up to speed, and how soon they stop: short enough
+const STOP = 0.028;   // that letting go of the keys leaves you where you were, give or take a couple of pixels
+const STEP = 5;       // pixels of ground to one frame of a stride, walking
+const DASH = 7;       // and running
+const JUMP = 24;      // further than this in one tick is a jump, not a step, and is never smoothed over
+const GLIDE = 0.12;   // how far behind the camera trails, in seconds of the player's walking
 const REACH = 24;     // how near you must be to talk to someone
 const FORGET = 96;    // how far you can wander from a conversation you walked out of before it is dropped
 const GONE = Symbol('gone');   // what a dropped conversation is unwound with
@@ -36,6 +45,8 @@ const mid = n => n * T + T / 2;
 const foot = n => n * T + 12;
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const between = (lo, hi) => lo + Math.random() * (hi - lo);
+/** How finely sprites are placed: 1 for whole game pixels, the zoom for whole screen pixels. */
+const setSnap = n => sprites.setSnap?.(n);
 const facing = (dx, dy, was) => (
   Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 'left' : 'right') : dy < 0 ? 'up' : dy > 0 ? 'down' : was
 );
@@ -66,9 +77,14 @@ export function createGame(world) {
   let scene = null;
   let ui = null, input = null, ctx = null, exit = () => {};
   let running = false, raf = 0, last = 0, spare = 0, time = 0;
+  // `view` is what gets drawn, in game pixels; `lens` is the part of it the stage shows, and where the player sits in it.
   let view = { w: 320, h: 180 };
+  const lens = { w: 320, h: 180, cx: 160, cy: 90 };
+  let zoom = 3, fps = 60, rate = 0;
   let touchy = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
-  const cam = { x: 0, y: 0 };
+  // The camera: where it is and how fast it is going, where it was last sent and where the player last was,
+  // and (sx, sy) where it ends up in whole screen pixels. `cut` moves it straight to the player.
+  const cam = { x: 0, y: 0, vx: 0, vy: 0, tx: 0, ty: 0, px: 0, py: 0, sx: 0, sy: 0, cut: true };
 
   // One play-through. reset() starts it again from nothing.
   let vars, player, actors, byId, taken, lanes, chase, clock, secs, trail, inside, timers, queue;
@@ -99,6 +115,7 @@ export function createGame(world) {
     player = {
       x: mid(world.start.x), y: foot(world.start.y), dir: world.start.dir || 'down',
       step: 0, walk: 0, still: 0, flash: 0, bubble: null, safe: null,
+      speed: 0, hx: 0, hy: 0, run: false,
     };
     actors = (world.actors || []).map(def => {
       const x = mid(def.x || 0), y = foot(def.y || 0);
@@ -106,7 +123,7 @@ export function createGame(world) {
         def, id: def.id, look: lookOf(def.look), x, y, home: { x, y },
         dir: def.dir || 'down', rest: def.dir || 'down',
         hidden: !!def.hidden, ai: def.ai || 'stand', window: def.window || null,
-        step: 0, walk: 0, mood: 'idle', timer: 0, puff: between(2.2, 3.4), vx: 0, vy: 0,
+        step: 0, walk: 0, still: 0, run: false, mood: 'idle', timer: 0, puff: between(2.2, 3.4), vx: 0, vy: 0,
         cool: 0, bubble: null, path: null,
       };
     });
@@ -131,6 +148,7 @@ export function createGame(world) {
     goalText = null;
     goalsKey = null;
     tipUntil = null;
+    settle();
   }
 
   function save() {
@@ -165,6 +183,7 @@ export function createGame(world) {
       Object.assign(a, { x, y, dir, rest: dir, hidden: !!hidden, ai, window: atWindow ? a.def.window : null });
       a.home = { x, y };
     }
+    settle();
     return true;
   }
 
@@ -346,6 +365,8 @@ export function createGame(world) {
         player.dir = step.dir || player.dir;
         trail = [];
         actors.filter(a => a.ai === 'follow').forEach((a, i) => { a.x = player.x - (i + 1) * 5; a.y = player.y; });
+        player.speed = 0;
+        settle();
         continue;
       }
       if (step.run) { await run(scriptOf(world, step.run), mine); continue; }
@@ -506,6 +527,7 @@ export function createGame(world) {
       let ready = step.ready ?? 1.2, flow = 0, done = 0, t = 0;
 
       const draw = () => {
+        setSnap(1);
         dot(g, '#191926', 0, 0, W, H);
         dot(g, '#20202f', 0, 0, W, 40);
         dot(g, '#4a3526', 0, TABLE, W, H - TABLE);
@@ -613,41 +635,78 @@ export function createGame(world) {
     if (dy && free(body.x, body.y + dy)) body.y += dy;
   }
 
-  function stride(body, moving, dt) {
-    body.walk = moving ? body.walk + dt : 0;
-    body.step = moving ? Math.floor(body.walk / 0.14) % 2 + 1 : 0;
+  /**
+   * Legs keep time with the ground covered, not with the clock, so feet never
+   * slide: `step` is 0 standing still, else 1 to 4 round and round, a frame
+   * every few pixels. `moved` is how far the body got this tick, `quick`
+   * whether that was a run. `still` counts the seconds since it last moved.
+   */
+  function stride(body, moved, dt, quick = false) {
+    if (moved > 0.01) {
+      body.walk += moved / (quick ? DASH : STEP);
+      body.step = Math.floor(body.walk) % 4 + 1;
+      body.run = quick;
+      body.still = 0;
+    } else {
+      body.walk = 0;
+      body.step = 0;
+      body.run = false;
+      body.still = (body.still || 0) + dt;
+    }
+  }
+
+  /** What a body is doing with itself, for whoever draws it. Kept on the body, so a frame makes nothing new. */
+  function pose(body) {
+    const p = body.pose || (body.pose = { run: false, idle: 0, alpha: 1 });
+    p.run = !!body.run;
+    p.idle = calm ? 0 : body.still || 0;
+    p.alpha = body.alpha ?? 1;
+    return p;
   }
 
   function walk(dt) {
     const push = input.axis();
-    const moving = push.x !== 0 || push.y !== 0;
-    if (moving) {
+    const pushing = push.x !== 0 || push.y !== 0;
+    if (pushing) {
       if ((player.walked = (player.walked || 0) + dt) > 0.6) tipDone('move');
       player.dir = facing(push.x, push.y, player.dir);
-      slide(player, push.x * WALK * dt, push.y * WALK * dt, true);
+      // Turning is at once. Only how fast the feet go is eased, never which way they are headed.
+      player.hx = push.x;
+      player.hy = push.y;
+    }
+    const top = pushing ? (input.run() ? RUN : WALK) : 0;
+    player.speed += (top - player.speed) * (1 - Math.exp(-dt / (top > player.speed ? START : STOP)));
+    if (!pushing && player.speed < 6) player.speed = 0;
+    const x = player.x, y = player.y;
+    if (player.speed) {
+      slide(player, player.hx * player.speed * dt, player.hy * player.speed * dt, true);
       const tip = trail[trail.length - 1];
       if (!tip || Math.hypot(player.x - tip.x, player.y - tip.y) >= 2) {
         trail.push({ x: player.x, y: player.y });
         if (trail.length > 260) trail.splice(0, trail.length - 260);
       }
     }
-    stride(player, moving, dt);
-    player.still = moving ? 0 : player.still + dt;
+    stride(player, Math.hypot(player.x - x, player.y - y), dt, player.speed > QUICK);
+    // Leaning on a wall is not standing about.
+    if (pushing) player.still = 0;
     if (!onLane(Math.floor(player.x / T), Math.floor(player.y / T))) player.safe = { x: player.x, y: player.y };
   }
 
   /** Friends who have joined walk in the player's footsteps, one behind the other. */
   function follow(a, place, dt) {
     const want = trail[trail.length - 1 - (place + 1) * GAP];
-    if (!want) return stride(a, false, dt);
+    if (!want) return stride(a, 0, dt);
     const dx = want.x - a.x, dy = want.y - a.y, far = Math.hypot(dx, dy);
     if (far > 170) { a.x = want.x; a.y = want.y; return undefined; }
-    if (far < 1.5) return stride(a, false, dt);
-    const pace = Math.min(far, WALK * 1.25 * dt);
+    if (far < 0.6) return stride(a, 0, dt);
+    // The further behind, the more they hurry, which sets them off and pulls them up gently.
+    // They can always outpace the player a little, and run when the player runs.
+    const speed = Math.min(far * 12, Math.max(WALK, player.speed) * 1.25);
+    const pace = Math.min(far, speed * dt);
     a.x += dx / far * pace;
     a.y += dy / far * pace;
     a.dir = facing(dx, dy, a.dir);
-    return stride(a, true, dt);
+    return stride(a, pace, dt, speed > QUICK);
   }
 
   function stroll(a, dt) {
@@ -656,14 +715,14 @@ export function createGame(world) {
       const { done } = a.path;
       Object.assign(a, { x: a.path.x, y: a.path.y, path: null });
       a.home = { x: a.x, y: a.y };
-      stride(a, false, dt);
+      stride(a, 0, dt);
       done();
       return;
     }
     a.x += dx / far * pace;
     a.y += dy / far * pace;
     a.dir = a.rest = facing(dx, dy, a.dir);
-    stride(a, true, dt);
+    stride(a, pace, dt, a.path.speed > QUICK);
   }
 
   function wander(a, dt) {
@@ -685,7 +744,7 @@ export function createGame(world) {
       a.y = y;
       a.dir = facing(a.vx, a.vy, a.dir);
     }
-    stride(a, !!moving, dt);
+    stride(a, moving ? 28 * dt : 0, dt);
   }
 
   /**
@@ -763,7 +822,7 @@ export function createGame(world) {
     if (a.ai === 'follow') return;
     if (a.ai === 'skittish') { skitter(a, dt); return; }
     if (a.ai === 'wander') { wander(a, dt); return; }
-    stride(a, false, dt);
+    stride(a, 0, dt);
     if (busy || a.def.prop || a.def.dog || a.def.turn === false) return;
     const dx = player.x - a.x, dy = player.y - a.y;
     a.dir = Math.hypot(dx, dy) < 44 ? facing(dx, dy, a.dir) : a.rest;
@@ -844,7 +903,8 @@ export function createGame(world) {
     chase.wait = nextWait();
     chase.who = {
       def, look: lookOf(def.look), x: from.x, y: from.y, from, to, aim: to, phase: 'pop',
-      t: 0, think: 0, dir: 'down', step: 0, walk: 0, alpha: 1, lift: 0, bubble: { text: '!', left: 1.2 },
+      t: 0, think: 0, dir: 'down', step: 0, walk: 0, still: 0, run: false, alpha: 1, lift: 0,
+      pace: WALK, px: from.x, py: from.y, pl: 0, bubble: { text: '!', left: 1.2 },
     };
     audio.play('alert');
     ui.toast(def.name, 'alert');
@@ -886,7 +946,7 @@ export function createGame(world) {
       if (c.alpha <= 0) chase.who = null;
       return;
     }
-    if (c.phase !== 'run' || busy) { stride(c, false, dt); return; }
+    if (c.phase !== 'run' || busy) { stride(c, 0, dt); return; }
 
     const far = Math.hypot(player.x - c.x, player.y - c.y);
     if (far < 11) {
@@ -912,10 +972,13 @@ export function createGame(world) {
       c.aim = route(c);
     }
     const ax = c.aim.x - c.x, ay = c.aim.y - c.y, length = Math.hypot(ax, ay) || 1;
-    const pace = WALK * (c.t < 2.4 ? 1.05 : 0.86) * dt;
+    // Whoever is after you runs when you run, a moment behind, so a sprint buys a few steps and no more.
+    c.pace += ((player.run ? RUN : WALK) - c.pace) * (1 - Math.exp(-dt / 0.35));
+    const speed = c.pace * (c.t < 2.4 ? 1.05 : 0.86), pace = speed * dt;
+    const x = c.x, y = c.y;
     slide(c, ax / length * pace, ay / length * pace, false);
     c.dir = facing(ax, ay, c.dir);
-    stride(c, true, dt);
+    stride(c, Math.hypot(c.x - x, c.y - y), dt, speed > QUICK);
   }
 
   // ── What the player can reach ──────────────────────────────────────────────
@@ -1086,6 +1149,7 @@ export function createGame(world) {
   }
 
   function update(dt) {
+    mark();
     if (ui.mapOpen) return;
     time += dt;
     for (let i = timers.length - 1; i >= 0; i--) {
@@ -1106,7 +1170,8 @@ export function createGame(world) {
     }
     point();
     if (busy) {
-      stride(player, false, dt);
+      player.speed = 0;
+      stride(player, 0, dt);
       if (live) ui.setLive(live = false);
       // A fresh push on the stick or the keys, while a line is up, walks out of the conversation.
       if (convo && convo.open && ui.saying) {
@@ -1146,18 +1211,139 @@ export function createGame(world) {
     }
   }
 
+  /** Where everything is as a tick begins, so a frame that falls between two ticks can be drawn between them. */
+  function mark() {
+    player.px = player.x;
+    player.py = player.y;
+    for (const a of actors) { a.px = a.x; a.py = a.y; }
+    const c = chase.who;
+    if (c) { c.px = c.x; c.py = c.y; c.pl = c.lift; }
+    for (const lane of lanes) for (const car of lane.cars) car.py = car.y;
+  }
+
+  /** After anything is put somewhere outright: nothing is drawn on its way there, and the camera goes with it. */
+  function settle() {
+    mark();
+    cam.cut = true;
+  }
+
+  /** Puts a body where it was `k` of the way through the last tick, and remembers where it really is. */
+  function mix(b, k) {
+    b.rx = b.x;
+    b.ry = b.y;
+    const dx = b.x - b.px, dy = b.y - b.py;
+    if (Math.abs(dx) <= JUMP && Math.abs(dy) <= JUMP) {
+      b.x = b.px + dx * k;
+      b.y = b.py + dy * k;
+    }
+  }
+
+  function blend(k) {
+    mix(player, k);
+    for (const a of actors) mix(a, k);
+    const c = chase.who;
+    if (c) {
+      mix(c, k);
+      c.rl = c.lift;
+      if (Math.abs(c.lift - c.pl) <= JUMP) c.lift = c.pl + (c.lift - c.pl) * k;
+    }
+    for (const lane of lanes) {
+      for (const car of lane.cars) {
+        car.ry = car.y;
+        if (Math.abs(car.y - car.py) <= JUMP) car.y = car.py + (car.y - car.py) * k;
+      }
+    }
+  }
+
+  function unblend() {
+    player.x = player.rx;
+    player.y = player.ry;
+    for (const a of actors) { a.x = a.rx; a.y = a.ry; }
+    const c = chase.who;
+    if (c) { c.x = c.rx; c.y = c.ry; c.lift = c.rl; }
+    for (const lane of lanes) for (const car of lane.cars) car.y = car.ry;
+  }
+
+  /**
+   * One step of a spring with no bounce in it, pulling `at` (moving at `speed`)
+   * after a mark that went from `was` to `to` in `dt` seconds. Worked out
+   * exactly, so it comes out the same however long or uneven the frames are;
+   * behind a mark that keeps moving it settles a fixed way back. Returns the
+   * new place and leaves the new speed in `rate`.
+   */
+  function glide(at, speed, was, to, dt) {
+    const u = (to - was) / dt, w = 2 / GLIDE, fade = Math.exp(-w * dt);
+    const off = at - (was - u * GLIDE), slip = speed - u, push = (slip + w * off) * dt;
+    rate = u + (slip - w * push) * fade;
+    return to - u * GLIDE + (off + push) * fade;
+  }
+
+  /** Sends the camera after the player, and lands both on whole screen pixels. */
+  function aim(dt) {
+    const s = zoom;
+    const maxX = Math.max(0, pxW - lens.w), maxY = Math.max(0, pxH - lens.h);
+    const tx = clamp(player.x - lens.cx, 0, maxX);
+    const ty = clamp(player.y - 12 - lens.cy, 0, maxY);
+    const jumped = Math.abs(player.x - cam.px) > JUMP || Math.abs(player.y - cam.py) > JUMP;
+    if (cam.cut || calm || jumped) {
+      cam.x = tx;
+      cam.y = ty;
+      cam.vx = cam.vy = 0;
+      cam.cut = false;
+    } else if (dt > 0) {
+      cam.x = glide(cam.x, cam.vx, cam.tx, tx, dt);
+      cam.vx = rate;
+      cam.y = glide(cam.y, cam.vy, cam.ty, ty, dt);
+      cam.vy = rate;
+      // It stops dead at the edge of town, and once it has all but arrived.
+      if (cam.x < 0 || cam.x > maxX) { cam.x = clamp(cam.x, 0, maxX); cam.vx = 0; }
+      else if (Math.abs(cam.x - tx) < 0.01 && Math.abs(cam.vx) < 0.5) { cam.x = tx; cam.vx = 0; }
+      if (cam.y < 0 || cam.y > maxY) { cam.y = clamp(cam.y, 0, maxY); cam.vy = 0; }
+      else if (Math.abs(cam.y - ty) < 0.01 && Math.abs(cam.vy) < 0.5) { cam.y = ty; cam.vy = 0; }
+    }
+    cam.tx = tx;
+    cam.ty = ty;
+    cam.px = player.x;
+    cam.py = player.y;
+    // The player is rounded to a screen pixel, and the camera to a whole number of them away from
+    // the player, so while one follows the other at a steady pace neither trembles against the other.
+    const x = Math.round(player.x * s), y = Math.round(player.y * s);
+    cam.sx = x - Math.round((player.x - cam.x) * s);
+    cam.sy = y - Math.round((player.y - cam.y) * s);
+    player.x = x / s;
+    player.y = y / s;
+  }
+
+  /**
+   * Draws a frame. The game moves in ticks, sixty a second, and the screen
+   * rarely keeps exact time with them, so everything that moves is drawn part
+   * of the way from where the last tick found it to where it left it, then put
+   * back: nothing in the game itself ever sees the in-between places.
+   */
+  function paint(dt) {
+    const tick = time;
+    blend(spare / TICK);
+    aim(dt);
+    // What sways and falls keeps the same in-between time, unless the map has stopped the clock.
+    if (!ui.mapOpen) time += spare;
+    render();
+    time = tick;
+    unblend();
+  }
+
   function frame(at) {
     if (!running) return;
     raf = requestAnimationFrame(frame);
-    const dt = Math.min(0.1, (at - last) / 1000);
+    const dt = clamp((at - last) / 1000, 0, 0.1);
     last = at;
+    if (dt > 0) fps += (1 / dt - fps) * 0.1;
     for (const press of input.take()) handle(press);
     spare += dt;
     while (spare >= TICK) {
       update(TICK);
       spare -= TICK;
     }
-    render();
+    paint(dt);
     if (ui.mapOpen) drawMap();
   }
 
@@ -1209,7 +1395,7 @@ export function createGame(world) {
         const mood = a.mood === 'run' || a.vx || a.vy ? 'run' : a.ai === 'skittish' && a.mood !== 'pant' ? 'hyper' : 'calm';
         things.push({ y: a.y, draw: () => drawDog(g, a.look, a.x, a.y, a.dir, time, mood) });
       } else {
-        things.push({ y: a.y, draw: () => drawPerson(g, a.look, a.x, a.y, a.dir, a.step) });
+        things.push({ y: a.y, draw: () => drawPerson(g, a.look, a.x, a.y, a.dir, a.step, pose(a)) });
       }
     }
     for (const item of world.items || []) {
@@ -1258,38 +1444,49 @@ export function createGame(world) {
     if (asking) drawBubble(ctx, touchy ? 'TAP' : 'E', target.x, target.top, '#a5b4fc', '#11111c');
   }
 
+  /**
+   * The canvas has a dot for every screen pixel, and the town is drawn onto it
+   * `zoom` times life size. Everything below still works in game pixels, from a
+   * camera on a whole one (`at`); what is left over of where the camera really
+   * is, a few screen pixels, is the nudge in the transform.
+   */
   function render() {
-    const { w, h } = view;
-    cam.x = clamp(Math.round(player.x - w / 2), 0, Math.max(0, pxW - w));
-    cam.y = clamp(Math.round(player.y - 12 - h / 2), 0, Math.max(0, pxH - h));
+    const { w, h } = view, s = zoom;
+    setSnap(s);
     const jolt = shake > 0 && !calm ? 2 : 0;
+    const left = Math.floor(cam.sx / s), top = Math.floor(cam.sy / s);
     const at = {
-      x: cam.x + Math.round((Math.random() * 2 - 1) * jolt),
-      y: cam.y + Math.round((Math.random() * 2 - 1) * jolt),
+      x: left + Math.round((Math.random() * 2 - 1) * jolt),
+      y: top + Math.round((Math.random() * 2 - 1) * jolt),
     };
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = '#0a0a14';
-    ctx.fillRect(0, 0, w, h);
+    ctx.fillRect(0, 0, w * s, h * s);
+    ctx.setTransform(s, 0, 0, s, left * s - cam.sx, top * s - cam.sy);
 
     const lights = [{ kind: 'self', x: player.x, y: player.y }];
-    const things = collect(ctx, { x: cam.x, y: cam.y, w, h }, lights);
+    const things = collect(ctx, { x: at.x, y: at.y, w, h }, lights);
     if (!(player.flash > 0 && Math.floor(time * 12) % 2)) {
-      things.push({ y: player.y, draw: () => drawPerson(ctx, playerLook, player.x, player.y, player.dir, player.step) });
+      things.push({ y: player.y, draw: () => drawPerson(ctx, playerLook, player.x, player.y, player.dir, player.step, pose(player)) });
     }
     const c = chase.who;
-    if (c) things.push({ y: c.y, draw: () => drawPerson(ctx, c.look, c.x, c.y - c.lift, c.dir, c.step, { alpha: c.alpha }) });
+    if (c) things.push({ y: c.y, draw: () => drawPerson(ctx, c.look, c.x, c.y - c.lift, c.dir, c.step, pose(c)) });
     const town = getScene();
     // The light follows the clock. Anyone who has asked for less motion gets still air and no rain.
-    const air = { minutes: minutes(), time: calm ? 0 : time, rain: calm ? 0 : rain() };
+    // `sub` is how many steps to a game pixel the wind and the weather may move in.
+    const air = { minutes: minutes(), time: calm ? 0 : time, rain: calm ? 0 : rain(), sub: s };
     drawScene(ctx, town, at, w, h, things, air);
     town.air.apply(ctx, at, w, h, { ...air, lights, calm });
     ctx.save();
     ctx.translate(-at.x, -at.y);
     overlay();
     ctx.restore();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
   }
 
   /** The whole town, with the places to go marked. The player is a label laid over it. */
   function drawMap() {
+    setSnap(1);
     const canvas = ui.mapCanvas, k = 4, r = 2;
     const { mini: small } = getScene();
     if (canvas.width !== map.w * k) {
@@ -1316,6 +1513,7 @@ export function createGame(world) {
   function snapshot(id) {
     const b = buildings.get(id);
     if (!b) return null;
+    setSnap(1);
     const h = (b.h + 3) * T;
     const room = Math.min(ui ? ui.stage.clientWidth - 90 : 320, 390);
     let w = Math.max((b.w + 4) * T, Math.round(h * 1.3)), scale = Math.max(1, Math.floor(room / w));
@@ -1343,6 +1541,7 @@ export function createGame(world) {
 
   /** A small still for the page that links to the game. */
   function paintCover(canvas) {
+    setSnap(1);
     const spec = world.cover || {}, at = spec.at || [world.start.x, world.start.y];
     const w = spec.w || 88, h = spec.h || 50, k = 4;
     const small = document.createElement('canvas');
@@ -1378,14 +1577,25 @@ export function createGame(world) {
     const w = ui.stage.clientWidth, h = ui.stage.clientHeight;
     if (!w || !h) return;
     // Whole-number zoom, picked so a phone and a big monitor both show about the same amount of town.
-    const scale = clamp(Math.floor(Math.sqrt(w * h) / 270), 2, 6);
-    view = { w: Math.ceil(w / scale), h: Math.ceil(h / scale) };
-    ui.canvas.width = view.w;
-    ui.canvas.height = view.h;
-    ui.canvas.style.width = `${view.w * scale}px`;
-    ui.canvas.style.height = `${view.h * scale}px`;
+    zoom = clamp(Math.floor(Math.sqrt(w * h) / 270), 2, 6);
+    // The canvas has a dot for every pixel of the stage, so the town can slide by one screen pixel
+    // at a time. It is drawn a game pixel wider and taller than the stage needs, so a camera
+    // sitting between two game pixels never shows an edge.
+    view = { w: Math.ceil(w / zoom) + 1, h: Math.ceil(h / zoom) + 1 };
+    lens.w = w / zoom;
+    lens.h = h / zoom;
+    lens.cx = Math.floor(w / 2) / zoom;
+    lens.cy = Math.floor(h / 2) / zoom;
+    if (ui.canvas.width !== view.w * zoom || ui.canvas.height !== view.h * zoom) {
+      ui.canvas.width = view.w * zoom;
+      ui.canvas.height = view.h * zoom;
+      ui.canvas.style.width = `${view.w * zoom}px`;
+      ui.canvas.style.height = `${view.h * zoom}px`;
+    }
+    // Sizing a canvas wipes its settings, so this is said again every time.
     ctx.imageSmoothingEnabled = false;
-    render();
+    cam.cut = true;
+    paint(0);
   }
 
   // ── In and out ─────────────────────────────────────────────────────────────
@@ -1398,6 +1608,7 @@ export function createGame(world) {
         sound: () => ui.setSound(!audio.toggle()),
         restart,
         tick: () => audio.play('talk'),
+        exit: () => exit && exit(),
       });
       input = createInput({
         pad: ui.pad,
@@ -1406,6 +1617,8 @@ export function createGame(world) {
         onTouch: () => { touchy = true; ui.setTouch(true); },
       });
       ctx = ui.canvas.getContext('2d');
+      // The picture is pinned to the stage's top left corner, so what overhangs is all on the far sides.
+      ui.canvas.style.placeSelf = 'start';
       // Sound may only start from inside a real press, so every press in the game knocks.
       const knock = () => { if (running) audio.wake(); };
       for (const type of ['pointerup', 'touchend', 'click']) root.addEventListener(type, knock, { capture: true, passive: true });
@@ -1428,6 +1641,7 @@ export function createGame(world) {
       restart();
     }
     input.live = true;
+    settle();
     resize();
     if (!running) {
       running = true;
@@ -1468,7 +1682,7 @@ export function createGame(world) {
           at: tile(player), px: [Math.round(player.x), Math.round(player.y)], dir: player.dir,
           vars: { ...now() }, secs: Math.round(secs),
           busy, parked: !!parked, open: !!(convo && convo.open), waiting: !!(ui && ui.waiting), mini: !!mini, game: mini && mini.peek ? mini.peek() : null,
-          canTalk: !!target, goal: goalText,
+          canTalk: !!target, goal: goalText, fps: Math.round(fps), scale: zoom,
           chaser: c ? { name: c.def.name, phase: c.phase, at: tile(c) } : null,
           actors: Object.fromEntries(actors.filter(a => a.id).map(a => [a.id, {
             at: tile(a), ai: a.ai, mood: a.mood, hidden: a.hidden, window: !!a.window,
@@ -1477,8 +1691,9 @@ export function createGame(world) {
       },
       /** Puts the player on a tile. */
       warp(tx, ty) {
-        Object.assign(player, { x: mid(tx), y: foot(ty) });
+        Object.assign(player, { x: mid(tx), y: foot(ty), speed: 0 });
         trail = [];
+        settle();
       },
       /** Changes variables, the way a script's "set" does. */
       set(values) {
@@ -1491,6 +1706,7 @@ export function createGame(world) {
       skip(minutes) { clock += minutes; refreshHud(); },
       /** Every look in the world, close up and on foot, on one sheet to check by eye. */
       sheet() {
+        setSnap(1);
         const looks = { ...(world.looks || {}) };
         (rules ? rules.list : []).forEach((c, i) => { looks[`chaser ${i + 1}`] = lookOf(c.look); });
         const keys = Object.keys(looks), cols = 3, cw = 152, ch = 70;

@@ -97,11 +97,15 @@
 
   <script type="module">
     import vault from './squad/vault.json';
-    import { decryptVault, formatDuration, gameOpen, matchesQuery, sortVideos, squadRoute } from './scripts/squad-vault.mjs';
+    import { codeMatches, decryptVault, formatDuration, gameOpen, matchesQuery, sortVideos, squadRoute } from './scripts/squad-vault.mjs';
 
     // The game is not finished. Until this is true its tile says "Coming soon" and its address leads nowhere.
     const GAME_LIVE = false;
-    const GAME_OPEN = gameOpen(GAME_LIVE, location.hostname, location.search);
+    // Until then, a tester's code typed at the shut tile opens it on that one browser.
+    const TESTER_KEY = 'squad:tester';
+    const TESTER_CODE = '21bb36ad06385b1ccc1f48489b71eea397b7e8b0fa39f91b920f51ce00af459e';
+    const isTester = () => { try { return localStorage.getItem(TESTER_KEY) === '1'; } catch (e) { return false; } };
+    let gameIsOpen = gameOpen(GAME_LIVE, location.hostname, location.search) || isTester();
 
     const STORAGE_KEY = 'squad:pass';
     const HERE = location.pathname + location.search;   // the landing's own address
@@ -186,7 +190,7 @@
     // and a video's number), so links can be shared and the browser's Back works.
 
     const address = hash => (hash ? `#${hash}` : HERE);
-    const route = () => squadRoute(location.hash, videos, !!game && GAME_OPEN);
+    const route = () => squadRoute(location.hash, videos, !!game && gameIsOpen);
 
     /** Shows whatever the address says: the page, then the video window over it if there is one. */
     function sync(fromHistory) {
@@ -242,8 +246,23 @@
       const tile = e.target.closest('a.tile');
       if (!tile || !plainClick(e)) return;
       e.preventDefault();
-      if (tile !== gameTile || (game && GAME_OPEN)) go(tile.hash.slice(1));
+      if (tile !== gameTile) go(tile.hash.slice(1));
+      else if (game && gameIsOpen) go('game');
+      else if (game) knock();
     });
+
+    /** The shut tile asks a tester for the code, and opens for good on this browser when it is right. */
+    async function knock() {
+      const code = window.prompt('Code');
+      if (!code || !(await codeMatches(code, TESTER_CODE))) return;
+      try { localStorage.setItem(TESTER_KEY, '1'); } catch (e) {}
+      gameIsOpen = true;
+      gameTile.classList.remove('is-soon');
+      gameTile.removeAttribute('aria-disabled');
+      gameTile.setAttribute('href', '#game');
+      gameTile.querySelector('.soon')?.remove();
+      go('game');
+    }
 
     // Back leaves the library or the game for the landing, and the landing for the rest of the site.
     back.addEventListener('click', e => {
@@ -428,8 +447,8 @@
         gameTile.classList.remove('is-loading');
         gameTile.removeAttribute('aria-busy');
         gameTile.removeAttribute('aria-label');
-        if (!GAME_OPEN) {
-          // Still being made: the tile shows what is coming and goes nowhere.
+        if (!gameIsOpen) {
+          // Still being made: the tile shows what is coming and goes nowhere, unless you know the code.
           gameTile.classList.add('is-soon');
           gameTile.removeAttribute('href');
           gameTile.setAttribute('aria-disabled', 'true');

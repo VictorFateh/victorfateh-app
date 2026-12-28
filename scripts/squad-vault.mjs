@@ -170,6 +170,13 @@ export function gameOpen(live, hostname = '', search = '') {
   return ['localhost', '127.0.0.1'].includes(hostname) && !/[?&]soon\b/.test(search);
 }
 
+/** Whether a typed code is the one whose SHA-256 (as hex) is `hash`. Case and stray spaces do not matter. */
+export async function codeMatches(code, hash) {
+  const typed = new TextEncoder().encode(String(code ?? '').trim().toLowerCase());
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', typed));
+  return [...digest].map(b => b.toString(16).padStart(2, '0')).join('') === hash;
+}
+
 export function squadRoute(hash, videos = [], gameReady = false) {
   const id = String(hash || '').replace(/^#/, '');
   if (id === 'game') return { view: gameReady ? 'game' : 'home' };

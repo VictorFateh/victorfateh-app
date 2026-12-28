@@ -452,14 +452,14 @@ body:has(dialog[open]) {
   color: #a5b4fc;
 }
 
-/* Not open yet: the picture is greyed, a label says so, and nothing answers a click. */
+/* Not open yet: the picture is greyed, a label says so, and it does not look like it answers a click. */
 .tile.is-soon {
-  pointer-events: none;
   cursor: default;
 }
 
 .tile.is-soon canvas {
   filter: grayscale(1) brightness(0.45);
+  transform: none;
 }
 
 .tile.is-soon .tile-title {

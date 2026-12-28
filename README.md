@@ -148,7 +148,7 @@ into the full map when pressed.
 The game is not open yet. `GAME_LIVE` at the top of the script in `squad.html` is
 `false`, so its tile is greyed out and says "Coming soon", and `#game` leads back
 to the landing. It still plays on `localhost`; add `?soon` there to see the tile
-as everyone else does. Set `GAME_LIVE` to `true` to open it.
+as everyone else does. Set `GAME_LIVE` to `true` to open it. Until then, clicking the shut tile asks for a tester's code (kept as a hash in `TESTER_CODE`) and remembers a right answer on that browser.
 
 It is about real people, so, like the video list, the repo holds it in two parts:
 

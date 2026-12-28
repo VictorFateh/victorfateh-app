@@ -1,8 +1,9 @@
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
-  decryptVault, encryptVault, formatDuration, gameOpen, matchesQuery, monthLabel, parseVideoList, parseVimeoRef, sortVideos, squadRoute,
+  codeMatches, decryptVault, encryptVault, formatDuration, gameOpen, matchesQuery, monthLabel, parseVideoList, parseVimeoRef, sortVideos, squadRoute,
   titleDate,
 } from '../scripts/squad-vault.mjs';
 
@@ -114,4 +115,13 @@ test('the game stays shut until it is switched on, except where it is being made
   assert.equal(gameOpen(false, 'localhost', '?x=1'), true);
   assert.equal(gameOpen(false, 'localhost', '?soon'), false, 'a way to see the shut tile while making it');
   assert.equal(gameOpen(false, 'localhost.example.com'), false);
+});
+
+test('a tester code is checked against its hash, whatever the case or spacing', async () => {
+  const hash = createHash('sha256').update('open sesame').digest('hex');
+  assert.equal(await codeMatches('open sesame', hash), true);
+  assert.equal(await codeMatches('  Open Sesame ', hash), true);
+  assert.equal(await codeMatches('open', hash), false);
+  assert.equal(await codeMatches('', hash), false);
+  assert.equal(await codeMatches(undefined, hash), false);
 });
